@@ -199,9 +199,9 @@ impl Ups {
         Ok(Snapshot { fields: out })
     }
 
-    /// Wait up to `timeout_ms` for an HID INPUT report. Returns its report id, or `None` on timeout.
-    pub fn read_input(&mut self, timeout_ms: i32) -> Result<Option<u8>> {
-        Ok(self.transport.read_input(timeout_ms)?.and_then(|b| b.first().copied()))
+    /// Wait up to `timeout_ms` for an HID INPUT report. Returns its bytes (byte 0 = report id), or `None` on timeout.
+    pub fn read_input(&mut self, timeout_ms: i32) -> Result<Option<Vec<u8>>> {
+        self.transport.read_input(timeout_ms)
     }
 
     fn string(&mut self, f: &Field, index: i64) -> Option<String> {

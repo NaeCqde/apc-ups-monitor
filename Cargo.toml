@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/apc-ups-core", "crates/apc-ups-cli"]
+members = ["crates/apc-ups-core", "crates/apc-ups-cli", "crates/apc-ups-daemon"]
 
 [workspace.package]
 version = "0.1.0"
