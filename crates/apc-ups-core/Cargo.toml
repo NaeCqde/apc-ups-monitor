@@ -9,6 +9,11 @@ description = "Read and control APC USB UPS devices (HID Power Device class)"
 name = "apc_ups"
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[features]
+default = ["client"]
+# Unix socket client for the apc-upsd daemon (std only).
+client = []
+
 [dependencies]
 hidapi = "2.6"
 serde = { version = "1", features = ["derive"] }

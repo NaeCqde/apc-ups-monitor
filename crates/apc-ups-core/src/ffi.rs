@@ -142,3 +142,60 @@ pub unsafe extern "C" fn apc_ups_free_string(s: *mut c_char) {
         drop(CString::from_raw(s));
     }
 }
+
+/// Opaque daemon client handle.
+pub struct ApcClient {
+    client: crate::client::Client,
+}
+
+/// Connect to the `apc-upsd` daemon. `socket_path` may be NULL (= `$APC_UPS_SOCKET` or the default path).
+///
+/// # Safety
+/// `socket_path` is NULL or a NUL-terminated UTF-8 string; `out` is a valid pointer.
+#[no_mangle]
+pub unsafe extern "C" fn apc_ups_client_open(socket_path: *const c_char, out: *mut *mut ApcClient) -> c_int {
+    guard(|| {
+        if out.is_null() {
+            return Err(Error::InvalidArgument("out is null".into()));
+        }
+        let client = if socket_path.is_null() {
+            crate::client::Client::connect_default()?
+        } else {
+            let p = CStr::from_ptr(socket_path).to_str().map_err(|_| Error::InvalidArgument("path is not UTF-8".into()))?;
+            crate::client::Client::connect(p)?
+        };
+        *out = Box::into_raw(Box::new(ApcClient { client }));
+        Ok(())
+    })
+}
+
+/// Send one request line (JSON object, see the daemon protocol) and get the response line.
+/// Free `*response_json` with `apc_ups_free_string`. Returns 0 if a response was received (it may still
+/// be `{"ok":false,...}`), a negative code on transport errors.
+///
+/// # Safety
+/// `h` valid, `request_json` NUL-terminated UTF-8, `response_json` valid pointer.
+#[no_mangle]
+pub unsafe extern "C" fn apc_ups_client_call(h: *mut ApcClient, request_json: *const c_char, response_json: *mut *mut c_char) -> c_int {
+    guard(|| {
+        let h = h.as_mut().ok_or_else(|| Error::InvalidArgument("null handle".into()))?;
+        if request_json.is_null() || response_json.is_null() {
+            return Err(Error::InvalidArgument("null argument".into()));
+        }
+        let req = CStr::from_ptr(request_json).to_str().map_err(|_| Error::InvalidArgument("request is not UTF-8".into()))?;
+        let resp = h.client.call_raw(req)?;
+        *response_json = CString::new(resp).map_err(|e| Error::Io(e.to_string()))?.into_raw();
+        Ok(())
+    })
+}
+
+/// Close a client handle (NULL is allowed).
+///
+/// # Safety
+/// `h` must come from `apc_ups_client_open`.
+#[no_mangle]
+pub unsafe extern "C" fn apc_ups_client_close(h: *mut ApcClient) {
+    if !h.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(Box::from_raw(h))));
+    }
+}
