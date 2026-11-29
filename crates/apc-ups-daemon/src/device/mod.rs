@@ -1,0 +1,189 @@
+//! The device thread: owns the `Ups`, serves commands, records, detects events.
+
+mod commands;
+mod connect;
+mod poll;
+mod settings;
+
+use crate::config::{Config, Mode, RecordConfig};
+use crate::events::{is_watched, Detector, Event};
+use crate::{log, log_debug, log_warn};
+use crate::protocol::{ApiError, Command};
+use crate::record::{self, EventLog, RecordWriter};
+use apc_ups::{BeeperMode, Error, Snapshot, TestKind, Ups};
+use chrono::Local;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Builds the `Ups` on the device thread (so `Ups` itself need not be `Send`).
+pub type Factory = Box<dyn FnMut() -> apc_ups::Result<Ups> + Send>;
+
+/// Reply to a request.
+pub type Reply = Result<Value, ApiError>;
+
+/// A request for the device thread.
+pub struct Request {
+    /// The command.
+    pub cmd: Command,
+    /// Where the answer goes.
+    pub reply: Sender<Reply>,
+}
+
+/// Something pushed to subscribers.
+pub enum Message {
+    /// `{"event":{...}}`
+    Event(Value),
+    /// `{"snapshot":{...}}`
+    Snapshot(Value),
+}
+
+/// One `subscribe` client.
+pub struct Subscriber {
+    /// Wants events.
+    pub events: bool,
+    /// Wants interval snapshots.
+    pub snapshots: bool,
+    /// Channel to its connection thread.
+    pub tx: Sender<Message>,
+}
+
+/// State shared with the socket threads.
+pub struct Shared {
+    /// Device is open.
+    pub connected: AtomicBool,
+    /// Daemon start.
+    pub started: Instant,
+    /// Subscribers.
+    pub subscribers: Mutex<Vec<Subscriber>>,
+}
+
+impl Shared {
+    /// Fresh state.
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self { connected: AtomicBool::new(false), started: Instant::now(), subscribers: Mutex::new(Vec::new()) })
+    }
+}
+
+/// Everything the worker needs.
+pub struct Worker {
+    /// Device factory.
+    pub factory: Factory,
+    /// Current config.
+    pub cfg: Config,
+    /// Where to persist config changes (None = do not persist).
+    pub cfg_path: Option<PathBuf>,
+    /// Incoming requests.
+    pub rx: Receiver<Request>,
+    /// Shared state.
+    pub shared: Arc<Shared>,
+}
+
+const SLICE_MS: u64 = 50;
+
+struct State {
+    w: Worker,
+    ups: Option<Ups>,
+    last: Option<Snapshot>,
+    writer: RecordWriter,
+    events: EventLog,
+    det: Detector,
+    last_input: HashMap<u8, Vec<u8>>,
+    next_interval: Instant,
+    next_poll: Instant,
+    next_retry: Instant,
+    first_connect: bool,
+}
+
+/// Run until a `None` request channel closes or `stop` is set.
+pub fn run(w: Worker, stop: Arc<AtomicBool>) {
+    let now = Instant::now();
+    let r = w.cfg.record.clone();
+    crate::set_log_level(w.cfg.daemon.log_level);
+    let mut s = State {
+        writer: RecordWriter::new(r.records_path(), 0),
+        events: EventLog::new(r.events_path()),
+        det: Detector::new(r.voltage_delta_v),
+        ups: None,
+        last: None,
+        last_input: HashMap::new(),
+        next_interval: now,
+        next_poll: now,
+        next_retry: now,
+        first_connect: true,
+        w,
+    };
+    s.configure_writers();
+    log(&format!("device thread started, record mode {:?}", s.w.cfg.record.mode));
+    while !stop.load(Ordering::Relaxed) {
+        loop {
+            match s.w.rx.try_recv() {
+                Ok(req) => s.handle(req),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    s.finish();
+                    return;
+                }
+            }
+        }
+        s.tick();
+    }
+    s.finish();
+}
+
+impl State {
+    fn rc(&self) -> &RecordConfig {
+        &self.w.cfg.record
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        if self.ups.is_none() {
+            if now >= self.next_retry {
+                self.next_retry = now + self.w.cfg.daemon.reconnect();
+                self.try_connect();
+            }
+            // Idle wait that still wakes up for requests.
+            match self.w.rx.recv_timeout(Duration::from_millis(SLICE_MS)) {
+                Ok(req) => self.handle(req),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
+            }
+            return;
+        }
+        let poll_every = Duration::from_millis(self.rc().event_poll_ms);
+        let want_events = self.rc().mode.records_events() || self.has_subscribers(|s| s.events);
+        let mut due = self.next_interval.min(self.next_poll).saturating_duration_since(now).as_millis() as u64;
+        due = due.clamp(1, SLICE_MS);
+        let mut force_poll = false;
+        let read = self.ups.as_mut().map(|u| u.read_input(due as i32));
+        match read {
+            Some(Ok(Some(bytes))) => {
+                // The device repeats input reports periodically; only a changed one is news.
+                if let Some(&id) = bytes.first() {
+                    let changed = self.last_input.get(&id).is_some_and(|old| *old != bytes);
+                    self.last_input.insert(id, bytes);
+                    force_poll = changed;
+                }
+            }
+            Some(Err(_)) => std::thread::sleep(Duration::from_millis(SLICE_MS)),
+            _ => {}
+        }
+        let now = Instant::now();
+        if want_events && (force_poll || now >= self.next_poll) {
+            self.next_poll = now + poll_every;
+            self.poll_events();
+        }
+        let now = Instant::now();
+        if self.ups.is_some() && now >= self.next_interval {
+            self.next_interval = now + Duration::from_secs_f64(self.rc().interval_s);
+            let want_snaps = self.has_subscribers(|s| s.snapshots);
+            if self.rc().mode.records_interval() || want_snaps {
+                self.interval_snapshot();
+            }
+        }
+    }
+}
