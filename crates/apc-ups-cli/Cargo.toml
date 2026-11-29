@@ -1,0 +1,16 @@
+[package]
+name = "apc-ups-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command line tool for APC USB UPS devices"
+
+[[bin]]
+name = "apc-ups"
+path = "src/main.rs"
+
+[dependencies]
+apc-ups-core = { path = "../apc-ups-core" }
+clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde_json = "1"
