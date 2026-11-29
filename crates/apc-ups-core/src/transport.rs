@@ -14,6 +14,12 @@ pub trait Transport {
     fn send_feature_report(&self, data: &[u8]) -> Result<()>;
     /// Read a USB string descriptor by index.
     fn get_string(&self, index: u32) -> Result<Option<String>>;
+    /// Wait up to `timeout_ms` for an INPUT report (byte 0 = report id). `None` = timeout.
+    /// The default implementation has no input channel: it just waits.
+    fn read_input(&self, timeout_ms: i32) -> Result<Option<Vec<u8>>> {
+        std::thread::sleep(std::time::Duration::from_millis(timeout_ms.max(0) as u64));
+        Ok(None)
+    }
     /// Fallback identity strings `(manufacturer, product, serial)` for systems where
     /// indexed string reads are not implemented (macOS).
     fn identity(&self) -> (Option<String>, Option<String>, Option<String>) {
@@ -99,6 +105,12 @@ impl Transport for HidTransport {
     fn send_feature_report(&self, data: &[u8]) -> Result<()> {
         self.dev.send_feature_report(data)?;
         Ok(())
+    }
+
+    fn read_input(&self, timeout_ms: i32) -> Result<Option<Vec<u8>>> {
+        let mut buf = [0u8; 256];
+        let n = self.dev.read_timeout(&mut buf, timeout_ms)?;
+        Ok(if n == 0 { None } else { Some(buf[..n].to_vec()) })
     }
 
     fn identity(&self) -> (Option<String>, Option<String>, Option<String>) {

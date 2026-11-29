@@ -4,7 +4,7 @@ use crate::descriptor::{Field, ReportDescriptor, ReportKind};
 use crate::error::{Error, Result};
 use crate::transport::{HidTransport, Transport};
 use crate::usage::{self, Decode};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
 /// A feature field with its stable name.
@@ -17,7 +17,7 @@ pub struct NamedField {
 }
 
 /// One decoded value.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FieldValue {
     /// Stable name.
     pub name: String,
@@ -36,12 +36,12 @@ pub struct FieldValue {
     /// Settable through `set_field`.
     pub writable: bool,
     /// Text form for enums, dates, strings (absent otherwise).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub text: Option<String>,
 }
 
 /// Result of [`Ups::snapshot`].
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// Every readable field.
     pub fields: Vec<FieldValue>,
@@ -145,7 +145,13 @@ impl Ups {
     ///
     /// Returns [`Error::Disconnected`] when no report could be read at all.
     pub fn snapshot(&mut self) -> Result<Snapshot> {
-        let mut ids: Vec<u8> = self.fields.iter().map(|n| n.field.report_id).collect();
+        self.snapshot_where(|_| true)
+    }
+
+    /// Like [`Ups::snapshot`] but only reads the reports that contain a field accepted by `keep`
+    /// (and returns only the accepted fields). Cheap way to poll a few values.
+    pub fn snapshot_where(&mut self, keep: impl Fn(&NamedField) -> bool) -> Result<Snapshot> {
+        let mut ids: Vec<u8> = self.fields.iter().filter(|n| keep(n)).map(|n| n.field.report_id).collect();
         ids.sort_unstable();
         ids.dedup();
         let mut reports: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
@@ -164,6 +170,9 @@ impl Ups {
         }
         let mut out = Vec::new();
         for n in self.fields.clone() {
+            if !keep(&n) {
+                continue;
+            }
             let f = &n.field;
             let Some(buf) = reports.get(&f.report_id) else { continue };
             let skip = usize::from(f.report_id != 0);
@@ -188,6 +197,11 @@ impl Ups {
             });
         }
         Ok(Snapshot { fields: out })
+    }
+
+    /// Wait up to `timeout_ms` for an HID INPUT report. Returns its report id, or `None` on timeout.
+    pub fn read_input(&mut self, timeout_ms: i32) -> Result<Option<u8>> {
+        Ok(self.transport.read_input(timeout_ms)?.and_then(|b| b.first().copied()))
     }
 
     fn string(&mut self, f: &Field, index: i64) -> Option<String> {
