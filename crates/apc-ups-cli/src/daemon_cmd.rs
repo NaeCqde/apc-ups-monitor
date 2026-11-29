@@ -1,6 +1,7 @@
 //! `apc-ups daemon ...`: macOS launchd management of `apc-upsd`.
 
-use crate::launchd::{plist, LABEL};
+use crate::launchd::{parse_pid, plist, wait_pid_gone, LABEL};
+use std::time::Duration;
 use apc_ups::client::{default_socket_path, Client};
 use apc_ups::Error;
 use clap::Subcommand;
@@ -64,11 +65,24 @@ fn loaded() -> Result<bool, Error> {
     Ok(launchctl(&["print", &format!("{}/{LABEL}", domain()?)])?.status.success())
 }
 
+/// Current pid of the service, `None` if not loaded or not running.
+fn current_pid() -> Result<Option<i32>, Error> {
+    let o = launchctl(&["print", &format!("{}/{LABEL}", domain()?)])?;
+    Ok(if o.status.success() { parse_pid(&String::from_utf8_lossy(&o.stdout)) } else { None })
+}
+
+/// bootout returns before the old process has exited; wait for it (no SIGKILL),
+/// otherwise a following bootstrap fails with "5: Input/output error".
 fn bootout() -> Result<(), Error> {
     if loaded()? {
+        let pid = current_pid()?;
         let o = launchctl(&["bootout", &format!("{}/{LABEL}", domain()?)])?;
         if !o.status.success() {
             return Err(err(format!("launchctl bootout failed: {}", String::from_utf8_lossy(&o.stderr).trim())));
+        }
+        if let Some(pid) = pid {
+            wait_pid_gone(pid, Duration::from_secs(15), Duration::from_millis(50))
+                .map_err(|()| err(format!("apc-upsd (pid {pid}) is still running 15 s after bootout; it did not shut down, not killing it")))?;
         }
     }
     Ok(())
@@ -79,11 +93,20 @@ fn bootstrap() -> Result<(), Error> {
     if !pl.exists() {
         return Err(err("not installed; run `apc-ups daemon install`"));
     }
-    let o = launchctl(&["bootstrap", &domain()?, &pl.to_string_lossy()])?;
-    if o.status.success() {
-        Ok(())
-    } else {
-        Err(err(format!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&o.stderr).trim())))
+    let dom = domain()?;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let o = launchctl(&["bootstrap", &dom, &pl.to_string_lossy()])?;
+        if o.status.success() {
+            return Ok(());
+        }
+        // exit code 5 (I/O error) is transient while launchd finishes tearing down the old job
+        if o.status.code() == Some(5) && tries < 5 {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        return Err(err(format!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&o.stderr).trim())));
     }
 }
 
