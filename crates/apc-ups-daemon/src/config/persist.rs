@@ -1,0 +1,90 @@
+//! Config file location, loading and atomic saving.
+
+use super::Config;
+use std::path::{Path, PathBuf};
+
+/// Expand a leading `~/` with `$HOME`.
+pub fn expand_tilde(p: &str) -> PathBuf {
+    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(p),
+    }
+}
+
+/// `$APC_UPS_CONFIG` or `~/Library/Application Support/apc-ups/config.toml`.
+pub fn default_config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("APC_UPS_CONFIG").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    expand_tilde("~/Library/Application Support/apc-ups/config.toml")
+}
+
+impl Config {
+    /// Read and parse an existing file (no creation).
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let t = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::parse(&t).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Serialize to TOML.
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// Load the file, creating it with defaults when missing.
+    pub fn load_or_create(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(t) => Self::parse(&t).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let c = Config::default();
+                c.save(path)?;
+                Ok(c)
+            }
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Write the file (creates the directory).
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        let write = |tmp: &Path| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut f = std::fs::File::create(tmp)?;
+            f.write_all(self.to_toml().as_bytes())?;
+            f.sync_all()
+        };
+        write(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn load_creates_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("sub/config.toml");
+        let c = Config::load_or_create(&p).unwrap();
+        assert!(p.exists());
+        assert_eq!(Config::load_or_create(&p).unwrap(), c);
+    }
+
+    #[test]
+    fn persist_is_atomic_and_load_reads_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.toml");
+        let c = Config::default().set("record.mode", json!("off")).unwrap();
+        c.save(&p).unwrap();
+        assert_eq!(Config::load(&p).unwrap(), c);
+        assert!(!d.path().join("config.toml.tmp").exists());
+        std::fs::write(&p, "[record]\nmode = \"zzz\"").unwrap();
+        assert!(Config::load(&p).is_err());
+        assert!(Config::load(&d.path().join("missing.toml")).is_err());
+    }
+}
