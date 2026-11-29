@@ -67,3 +67,70 @@ mod tests {
         assert!(p.contains("/a&amp;b/&lt;x&gt;"));
     }
 }
+
+/// Pid from `launchctl print` output (`pid = N`); `None` when loaded but not running.
+pub fn parse_pid(print_output: &str) -> Option<i32> {
+    print_output
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("pid = "))
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .filter(|p| *p > 0)
+}
+
+/// True while a process with this pid exists (`kill(pid, 0)`).
+pub fn pid_alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks for existence; no signal is delivered.
+    let r = unsafe { libc::kill(pid, 0) };
+    // EPERM means it exists but belongs to someone else.
+    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Poll every `poll` until `pid` is gone; `Err(())` if still alive after `timeout`. Never kills.
+pub fn wait_pid_gone(pid: i32, timeout: std::time::Duration, poll: std::time::Duration) -> Result<(), ()> {
+    let start = std::time::Instant::now();
+    while pid_alive(pid) {
+        if start.elapsed() >= timeout {
+            return Err(());
+        }
+        std::thread::sleep(poll);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn parses_pid() {
+        let t = "gui/501/quest.nae.apc-upsd = {\n\tactive count = 1\n\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n}";
+        assert_eq!(parse_pid(t), Some(4242));
+    }
+
+    #[test]
+    fn no_pid_when_loaded_but_not_running() {
+        let t = "gui/501/quest.nae.apc-upsd = {\n\tstate = waiting\n\tlast exit code = 0\n\truns = 3\n}";
+        assert_eq!(parse_pid(t), None);
+        assert_eq!(parse_pid(""), None);
+    }
+
+    #[test]
+    fn waits_for_child_exit() {
+        let mut c = std::process::Command::new("sleep").arg("1").spawn().unwrap();
+        let pid = c.id() as i32;
+        let h = std::thread::spawn(move || c.wait().unwrap());
+        assert!(wait_pid_gone(pid, Duration::from_secs(10), Duration::from_millis(50)).is_ok());
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn times_out_when_alive() {
+        let mut c = std::process::Command::new("sleep").arg("3").spawn().unwrap();
+        let pid = c.id() as i32;
+        assert!(wait_pid_gone(pid, Duration::from_millis(200), Duration::from_millis(50)).is_err());
+        c.kill().unwrap();
+        c.wait().unwrap();
+    }
+}

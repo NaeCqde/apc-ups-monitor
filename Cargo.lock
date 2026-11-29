@@ -68,6 +68,7 @@ dependencies = [
  "apc-ups-core",
  "chrono",
  "clap",
+ "libc",
  "serde_json",
 ]
 
