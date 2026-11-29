@@ -10,7 +10,12 @@
 #include <stdlib.h>
 /* Return codes: 0 ok; -1 no device; -2 disconnected; -3 HID error; -4 bad descriptor;
  * -5 unknown field; -6 field not settable; -7 writes not allowed (apc_ups_set_allow_write);
- * -8 value out of range; -9 invalid argument; -10 unsupported; -11 internal panic. */
+ * -8 value out of range; -9 invalid argument; -10 unsupported; -11 internal panic; -12 I/O error (daemon client); -13 daemon error. */
+
+/**
+ * Opaque daemon client handle.
+ */
+typedef struct ApcClient ApcClient;
 
 /**
  * Opaque UPS handle.
@@ -83,6 +88,35 @@ const char *apc_ups_last_error(void);
  * `s` must come from this library.
  */
 void apc_ups_free_string(char *s);
+
+/**
+ * Connect to the `apc-upsd` daemon. `socket_path` may be NULL (= `$APC_UPS_SOCKET` or the default path).
+ *
+ * # Safety
+ * `socket_path` is NULL or a NUL-terminated UTF-8 string; `out` is a valid pointer.
+ */
+int apc_ups_client_open(const char *socket_path,
+                        ApcClient **out);
+
+/**
+ * Send one request line (JSON object, see the daemon protocol) and get the response line.
+ * Free `*response_json` with `apc_ups_free_string`. Returns 0 if a response was received (it may still
+ * be `{"ok":false,...}`), a negative code on transport errors.
+ *
+ * # Safety
+ * `h` valid, `request_json` NUL-terminated UTF-8, `response_json` valid pointer.
+ */
+int apc_ups_client_call(ApcClient *h,
+                        const char *request_json,
+                        char **response_json);
+
+/**
+ * Close a client handle (NULL is allowed).
+ *
+ * # Safety
+ * `h` must come from `apc_ups_client_open`.
+ */
+void apc_ups_client_close(ApcClient *h);
 
 #ifdef __cplusplus
 }  // extern "C"

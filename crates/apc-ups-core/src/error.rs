@@ -44,6 +44,17 @@ pub enum Error {
     /// The device does not have the needed function.
     #[error("not supported by this device: {0}")]
     Unsupported(&'static str),
+    /// Socket / file level error (daemon client).
+    #[error("I/O error: {0}")]
+    Io(String),
+    /// The daemon answered with an error.
+    #[error("daemon error {code}: {message}")]
+    Remote {
+        /// Daemon error code, e.g. `no_device`.
+        code: String,
+        /// Human readable message.
+        message: String,
+    },
     /// A panic was caught at the FFI boundary.
     #[error("internal panic: {0}")]
     Panic(String),
@@ -67,6 +78,8 @@ impl Error {
             Error::InvalidArgument(_) => -9,
             Error::Unsupported(_) => -10,
             Error::Panic(_) => -11,
+            Error::Io(_) => -12,
+            Error::Remote { .. } => -13,
         }
     }
 }
