@@ -5,10 +5,9 @@ use apc_upsd::config::{default_config_path, expand_tilde, Config};
 use apc_upsd::server::{Daemon, Options};
 use apc_upsd::log;
 use clap::Parser;
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-use signal_hook::iterator::Signals;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use tokio::signal::unix::{signal, SignalKind};
 
 #[derive(Parser)]
 #[command(name = "apc-upsd", version, about = "Daemon that owns the APC USB UPS, serves a local socket and records state")]
@@ -21,11 +20,14 @@ struct Args {
     config: Option<PathBuf>,
 }
 
-fn main() -> ExitCode {
+/// One thread is enough: the runtime only serves a few local socket clients and signals;
+/// all blocking HID work is on the dedicated device thread.
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
     let args = Args::parse();
-    let mut signals = match Signals::new([SIGTERM, SIGINT, SIGHUP]) {
-        Ok(s) => s,
-        Err(e) => {
+    let (mut term, mut int, mut hup) = match (signal(SignalKind::terminate()), signal(SignalKind::interrupt()), signal(SignalKind::hangup())) {
+        (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             eprintln!("signal setup failed: {e}");
             return ExitCode::from(1);
         }
@@ -39,16 +41,21 @@ fn main() -> ExitCode {
         config_path,
         factory: Box::new(Ups::open),
     };
-    let daemon = match Daemon::start(opts) {
+    let daemon = match Daemon::start(opts).await {
         Ok(d) => d,
         Err(e) => {
             eprintln!("apc-upsd: {e}");
             return ExitCode::from(1);
         }
     };
-    for sig in signals.forever() {
-        if sig == SIGHUP {
-            match daemon.reload() {
+    loop {
+        let sig = tokio::select! {
+            _ = term.recv() => 15,
+            _ = int.recv() => 2,
+            _ = hup.recv() => 1,
+        };
+        if sig == 1 {
+            match daemon.reload().await {
                 Ok(_) => log("SIGHUP: config reloaded"),
                 Err(e) => log(&format!("SIGHUP: reload failed: {}", e.message)),
             }
@@ -57,6 +64,6 @@ fn main() -> ExitCode {
         log(&format!("signal {sig}, shutting down"));
         break;
     }
-    daemon.stop();
+    daemon.stop().await;
     ExitCode::SUCCESS
 }

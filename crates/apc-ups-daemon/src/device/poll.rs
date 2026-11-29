@@ -5,20 +5,20 @@
 use super::*;
 
 impl State {
-    pub(super) fn has_subscribers(&self, f: impl Fn(&Subscriber) -> bool) -> bool {
-        self.w.shared.subscribers.lock().map(|g| g.iter().any(f)).unwrap_or(false)
+    pub(super) fn has_event_subscribers(&self) -> bool {
+        self.w.shared.event_subs.load(Ordering::Relaxed) > 0
     }
 
-    pub(super) fn broadcast(&self, msg: impl Fn(&Subscriber) -> Option<Message>) {
-        if let Ok(mut g) = self.w.shared.subscribers.lock() {
-            g.retain(|s| msg(s).is_none_or(|m| s.tx.send(m).is_ok()));
-        }
+    pub(super) fn has_snapshot_subscribers(&self) -> bool {
+        self.w.shared.snapshot_subs.load(Ordering::Relaxed) > 0
     }
 
     pub(super) fn emit_event(&self, ev: &Event) {
-        let ts = record::iso(Local::now());
-        let v = json!({"ts": ts, "name": ev.name, "old": ev.old, "new": ev.new});
-        self.broadcast(|s| s.events.then(|| Message::Event(v.clone())));
+        if self.has_event_subscribers() {
+            let ts = record::iso(Local::now());
+            let v = json!({"ts": ts, "name": ev.name, "old": ev.old, "new": ev.new});
+            let _ = self.w.shared.bus.send(Message::Event(v));
+        }
     }
 
     pub(super) fn write_row(&mut self, trigger: &str, snap: &Snapshot) {
@@ -71,7 +71,9 @@ impl State {
             self.write_row("interval", &snap);
         }
         if let Ok(v) = serde_json::to_value(&snap) {
-            self.broadcast(|s| s.snapshots.then(|| Message::Snapshot(v.clone())));
+            if self.has_snapshot_subscribers() {
+                let _ = self.w.shared.bus.send(Message::Snapshot(v));
+            }
         }
         self.last = Some(snap);
     }

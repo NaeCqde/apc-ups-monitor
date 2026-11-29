@@ -83,8 +83,8 @@ fn rows(path: &std::path::Path) -> Vec<Vec<String>> {
     std::fs::read_to_string(path).map(|t| t.lines().skip(1).map(apc_upsd::record::parse_csv_line).collect()).unwrap_or_default()
 }
 
-#[test]
-fn daemon_end_to_end() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_end_to_end() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("run/d.sock");
     let cfg = dir.path().join("config.toml");
@@ -102,6 +102,7 @@ fn daemon_end_to_end() {
             Ups::with_transport(Box::new(Mock(h2.clone())))
         }),
     })
+    .await
     .unwrap();
 
     use std::os::unix::fs::PermissionsExt;
@@ -161,7 +162,7 @@ fn daemon_end_to_end() {
     wait_for("reconnect row", || rows(&rec).iter().any(|r| r[1] == "event:device_reconnected").then_some(()));
 
     drop(c);
-    daemon.stop();
+    daemon.stop().await;
     assert!(!sock.exists());
     let all = rows(&rec);
     assert_eq!(all.first().unwrap()[1], "event:daemon_start");
@@ -177,14 +178,14 @@ struct Rig {
     c: Client,
 }
 
-fn rig(extra: &str) -> Rig {
+async fn rig(extra: &str) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("run/d.sock");
     let cfg = dir.path().join("config.toml");
     let rec = dir.path().join("logs/records.csv");
     std::fs::write(&cfg, format!("[record]\nmode = \"off\"\ninterval_s = 0.1\nevent_poll_ms = 20\npath = \"{}\"\n{extra}", rec.display())).unwrap();
     let hw = hw();
-    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg.clone(), factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))) }).unwrap();
+    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg.clone(), factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))) }).await.unwrap();
     let mut c = Client::connect(&sock).unwrap();
     wait_for("device", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(true)));
     Rig { dir, daemon, cfg, rec, c }
@@ -197,9 +198,9 @@ fn remote_code(e: &Error) -> &str {
     }
 }
 
-#[test]
-fn config_set_rotation_and_mode_live() {
-    let mut r = rig("");
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_set_rotation_and_mode_live() {
+    let mut r = rig("").await;
     // mode off: nothing is recorded beyond lifecycle (none in off mode)
     std::thread::sleep(Duration::from_millis(400));
     assert!(rows(&r.rec).is_empty());
@@ -241,12 +242,12 @@ fn config_set_rotation_and_mode_live() {
     assert!(!std::fs::read_to_string(&r.cfg).unwrap().contains("off"));
     apc_upsd::set_log_level(apc_upsd::config::LogLevel::Info);
     drop(r.c);
-    r.daemon.stop();
+    r.daemon.stop().await;
 }
 
-#[test]
-fn config_reload_and_invalid_values() {
-    let mut r = rig("");
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_reload_and_invalid_values() {
+    let mut r = rig("").await;
     // invalid values: clear error, file untouched
     let before = std::fs::read_to_string(&r.cfg).unwrap();
     for (k, v) in [("record.mode", json!("sometimes")), ("record.interval_s", json!(0.0)), ("daemon.rotate_max_mb", json!("big")), ("daemon.log_level", json!("trace")), ("daemon.nope", json!(1)), ("record.mode", json!([1]))] {
@@ -271,9 +272,9 @@ fn config_reload_and_invalid_values() {
     assert_eq!(r.c.call("config_get", json!({"key": "record.mode"})).unwrap()["value"], json!("interval"));
     // Daemon::reload (SIGHUP path) with a fixed file
     std::fs::write(&r.cfg, edited.replace("interval", "event")).unwrap();
-    let n = r.daemon.reload().unwrap();
+    let n = r.daemon.reload().await.unwrap();
     assert!(n["changed"].as_array().unwrap().iter().any(|c| c["key"] == "record.mode" && c["new"] == "event"));
     apc_upsd::set_log_level(apc_upsd::config::LogLevel::Info);
     drop(r.c);
-    r.daemon.stop();
+    r.daemon.stop().await;
 }
