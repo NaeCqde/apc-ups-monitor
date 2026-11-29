@@ -1,0 +1,26 @@
+[package]
+name = "apc-ups-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Resident daemon that owns the APC USB UPS and records its state"
+
+[lib]
+name = "apc_upsd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "apc-upsd"
+path = "src/main.rs"
+
+[dependencies]
+apc-ups-core = { path = "../apc-ups-core" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+signal-hook = "0.3"
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
