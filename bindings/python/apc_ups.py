@@ -9,6 +9,7 @@ Example:
 import ctypes
 import json
 import os
+import socket
 import sys
 
 __all__ = ["Ups", "ApcError", "load_library"]
@@ -114,6 +115,88 @@ class Ups:
     def self_test(self, deep=False):
         """Start a battery test. Really exercises the UPS; needs allow_write."""
         self._check(self._lib.apc_ups_self_test(self._h, 1 if deep else 0))
+
+
+def default_socket_path():
+    return os.environ.get("APC_UPS_SOCKET") or os.path.expanduser(
+        "~/Library/Application Support/apc-ups/apc-upsd.sock")
+
+
+class Client:
+    """Talks to the apc-upsd daemon over its Unix socket (newline-delimited JSON). Pure Python."""
+
+    def __init__(self, path=None):
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self._sock.connect(path or default_socket_path())
+        except OSError as e:
+            self._sock.close()
+            raise ApcError(-12, f"cannot reach apc-upsd: {e}")
+        self._file = self._sock.makefile("rwb")
+        self._id = 0
+
+    def close(self):
+        self._file.close()
+        self._sock.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+    def _read(self):
+        line = self._file.readline()
+        if not line:
+            raise ApcError(-12, "daemon closed the connection")
+        return json.loads(line)
+
+    def call(self, cmd, **args):
+        """Send one command, return its result; raises ApcError(-13, 'code: message') on daemon errors."""
+        self._id += 1
+        self._file.write((json.dumps({"id": self._id, "cmd": cmd, **args}) + "\n").encode())
+        self._file.flush()
+        r = self._read()
+        if not r.get("ok"):
+            e = r.get("error", {})
+            raise ApcError(-13, f"{e.get('code')}: {e.get('message')}")
+        return r["result"]
+
+    def ping(self):
+        return self.call("ping")
+
+    def snapshot_list(self):
+        return self.call("snapshot")["fields"]
+
+    def snapshot(self):
+        """Dict name -> field dict, like Ups.snapshot()."""
+        return {f["name"]: f for f in self.snapshot_list()}
+
+    def set(self, name, value):
+        """Set a settable field (the daemon enables writes for this call). Returns the read-back value."""
+        return self.call("set", name=name, value=float(value))["readback"]
+
+    def self_test(self, deep=False):
+        return self.call("self_test", deep=bool(deep))
+
+    def record_get(self):
+        return self.call("record_get")
+
+    def record_set(self, **kw):
+        """mode, interval_s, event_poll_ms, path, voltage_delta_v. Applies now and persists."""
+        return self.call("record_set", **kw)
+
+    def log_tail(self, n=20, which="records"):
+        return self.call("log_tail", n=n, which=which)
+
+    def subscribe(self, events=True, snapshots=False):
+        """Turns this connection into a stream; yields dicts like {"event": {...}} until closed."""
+        self.call("subscribe", events=events, snapshots=snapshots)
+        while True:
+            line = self._file.readline()
+            if not line:
+                return
+            yield json.loads(line)
 
 
 if __name__ == "__main__":
