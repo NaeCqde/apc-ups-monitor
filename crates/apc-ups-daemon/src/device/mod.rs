@@ -15,9 +15,10 @@ use chrono::Local;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::{broadcast, mpsc, oneshot};
 use std::time::{Duration, Instant};
 
 /// Builds the `Ups` on the device thread (so `Ups` itself need not be `Send`).
@@ -31,25 +32,16 @@ pub struct Request {
     /// The command.
     pub cmd: Command,
     /// Where the answer goes.
-    pub reply: Sender<Reply>,
+    pub reply: oneshot::Sender<Reply>,
 }
 
 /// Something pushed to subscribers.
+#[derive(Clone)]
 pub enum Message {
     /// `{"event":{...}}`
     Event(Value),
     /// `{"snapshot":{...}}`
     Snapshot(Value),
-}
-
-/// One `subscribe` client.
-pub struct Subscriber {
-    /// Wants events.
-    pub events: bool,
-    /// Wants interval snapshots.
-    pub snapshots: bool,
-    /// Channel to its connection thread.
-    pub tx: Sender<Message>,
 }
 
 /// State shared with the socket threads.
@@ -58,14 +50,24 @@ pub struct Shared {
     pub connected: AtomicBool,
     /// Daemon start.
     pub started: Instant,
-    /// Subscribers.
-    pub subscribers: Mutex<Vec<Subscriber>>,
+    /// Push channel to the `subscribe` connections (tasks filter by what they asked for).
+    pub bus: broadcast::Sender<Message>,
+    /// Connections that want events.
+    pub event_subs: AtomicUsize,
+    /// Connections that want interval snapshots.
+    pub snapshot_subs: AtomicUsize,
 }
 
 impl Shared {
     /// Fresh state.
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { connected: AtomicBool::new(false), started: Instant::now(), subscribers: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            connected: AtomicBool::new(false),
+            started: Instant::now(),
+            bus: broadcast::channel(1024).0,
+            event_subs: AtomicUsize::new(0),
+            snapshot_subs: AtomicUsize::new(0),
+        })
     }
 }
 
@@ -78,12 +80,14 @@ pub struct Worker {
     /// Where to persist config changes (None = do not persist).
     pub cfg_path: Option<PathBuf>,
     /// Incoming requests.
-    pub rx: Receiver<Request>,
+    pub rx: mpsc::UnboundedReceiver<Request>,
     /// Shared state.
     pub shared: Arc<Shared>,
 }
 
 const SLICE_MS: u64 = 50;
+/// Idle sleep without a device (requests are polled every loop turn).
+const IDLE_MS: u64 = 10;
 
 struct State {
     w: Worker,
@@ -147,15 +151,12 @@ impl State {
                 self.next_retry = now + self.w.cfg.daemon.reconnect();
                 self.try_connect();
             }
-            // Idle wait that still wakes up for requests.
-            match self.w.rx.recv_timeout(Duration::from_millis(SLICE_MS)) {
-                Ok(req) => self.handle(req),
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
-            }
+            // Idle wait that still wakes up for requests (the request channel is polled, see `run`).
+            std::thread::sleep(Duration::from_millis(IDLE_MS));
             return;
         }
         let poll_every = Duration::from_millis(self.rc().event_poll_ms);
-        let want_events = self.rc().mode.records_events() || self.has_subscribers(|s| s.events);
+        let want_events = self.rc().mode.records_events() || self.has_event_subscribers();
         let mut due = self.next_interval.min(self.next_poll).saturating_duration_since(now).as_millis() as u64;
         due = due.clamp(1, SLICE_MS);
         let mut force_poll = false;
@@ -180,7 +181,7 @@ impl State {
         let now = Instant::now();
         if self.ups.is_some() && now >= self.next_interval {
             self.next_interval = now + Duration::from_secs_f64(self.rc().interval_s);
-            let want_snaps = self.has_subscribers(|s| s.snapshots);
+            let want_snaps = self.has_snapshot_subscribers();
             if self.rc().mode.records_interval() || want_snaps {
                 self.interval_snapshot();
             }
