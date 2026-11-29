@@ -63,6 +63,25 @@ pub enum Command {
     RecordGet,
     /// Change (and persist) recording config; keys as in `[record]`.
     RecordSet(Map<String, Value>),
+    /// Whole config (no key) or one key / section.
+    ConfigGet {
+        /// Dotted key.
+        key: Option<String>,
+    },
+    /// Set one key (applied now, persisted).
+    ConfigSet {
+        /// Dotted key.
+        key: String,
+        /// JSON scalar.
+        value: Value,
+    },
+    /// Re-read the file and apply it.
+    ConfigReload,
+    /// Back to default (one key or all).
+    ConfigReset {
+        /// Dotted key.
+        key: Option<String>,
+    },
     /// Stream events (and optionally snapshots).
     Subscribe {
         /// Send events.
@@ -101,6 +120,19 @@ fn parse_command(v: &Value) -> Result<Command, ApiError> {
         "beep" => Command::Beep { mode: str_arg("mode")? },
         "record_get" => Command::RecordGet,
         "record_set" => Command::RecordSet(obj.iter().filter(|(k, _)| *k != "id" && *k != "cmd").map(|(k, v)| (k.clone(), v.clone())).collect()),
+        "config_get" | "config_reset" => {
+            let key = match obj.get("key") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(k)) => Some(k.clone()),
+                Some(_) => return Err(ApiError::new("bad_request", "\"key\" must be a string")),
+            };
+            if cmd == "config_get" { Command::ConfigGet { key } } else { Command::ConfigReset { key } }
+        }
+        "config_set" => Command::ConfigSet {
+            key: str_arg("key")?,
+            value: obj.get("value").cloned().ok_or_else(|| ApiError::new("bad_request", "missing \"value\""))?,
+        },
+        "config_reload" => Command::ConfigReload,
         "subscribe" => Command::Subscribe { events: bool_arg("events", true)?, snapshots: bool_arg("snapshots", false)? },
         "log_tail" => Command::LogTail {
             n: obj.get("n").map_or(Ok(20), |x| x.as_u64().map(|n| n as usize).ok_or_else(|| ApiError::new("bad_request", "\"n\" must be a non-negative integer")))?,
@@ -135,6 +167,13 @@ mod tests {
         assert_eq!(p(r#"{"cmd":"self_test","deep":true}"#).1, Ok(Command::SelfTest { deep: true }));
         assert_eq!(p(r#"{"cmd":"subscribe"}"#).1, Ok(Command::Subscribe { events: true, snapshots: false }));
         assert_eq!(p(r#"{"cmd":"log_tail","n":5}"#).1, Ok(Command::LogTail { n: 5, which: "records".into() }));
+        assert_eq!(p(r#"{"cmd":"config_get"}"#).1, Ok(Command::ConfigGet { key: None }));
+        assert_eq!(p(r#"{"cmd":"config_get","key":"daemon.fsync"}"#).1, Ok(Command::ConfigGet { key: Some("daemon.fsync".into()) }));
+        assert_eq!(p(r#"{"cmd":"config_set","key":"record.mode","value":"off"}"#).1, Ok(Command::ConfigSet { key: "record.mode".into(), value: json!("off") }));
+        assert_eq!(p(r#"{"cmd":"config_reload"}"#).1, Ok(Command::ConfigReload));
+        assert_eq!(p(r#"{"cmd":"config_reset","key":null}"#).1, Ok(Command::ConfigReset { key: None }));
+        assert_eq!(p(r#"{"cmd":"config_set","key":"a"}"#).1.unwrap_err().code, "bad_request");
+        assert_eq!(p(r#"{"cmd":"config_get","key":3}"#).1.unwrap_err().code, "bad_request");
         match p(r#"{"id":3,"cmd":"record_set","mode":"event","interval_s":2}"#).1 {
             Ok(Command::RecordSet(m)) => {
                 assert_eq!(m.len(), 2);

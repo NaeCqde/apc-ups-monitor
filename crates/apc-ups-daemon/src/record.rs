@@ -6,9 +6,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-/// Rotate at this size.
-pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
-
 /// ISO8601 with milliseconds and numeric offset.
 pub fn iso(now: DateTime<Local>) -> String {
     now.format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
@@ -69,6 +66,8 @@ pub struct RecordWriter {
     base: PathBuf,
     current: PathBuf,
     max_bytes: u64,
+    daily: bool,
+    fsync: bool,
     file: Option<File>,
     header: Vec<String>,
     size: u64,
@@ -78,7 +77,14 @@ pub struct RecordWriter {
 impl RecordWriter {
     /// Writer for `base` (e.g. `records.csv`); the file is opened on the first row.
     pub fn new(base: PathBuf, max_bytes: u64) -> Self {
-        Self { current: base.clone(), base, max_bytes, file: None, header: Vec::new(), size: 0, day: Local::now().date_naive() }
+        Self { current: base.clone(), base, max_bytes, daily: true, fsync: true, file: None, header: Vec::new(), size: 0, day: Local::now().date_naive() }
+    }
+
+    /// Change rotation size, daily rotation and fsync; takes effect on the next row.
+    pub fn configure(&mut self, max_bytes: u64, daily: bool, fsync: bool) {
+        self.max_bytes = max_bytes;
+        self.daily = daily;
+        self.fsync = fsync;
     }
 
     /// The file rows go to now.
@@ -110,7 +116,9 @@ impl RecordWriter {
         }
         let mut f = OpenOptions::new().create_new(true).append(true).open(&self.current)?;
         writeln!(f, "{line}")?;
-        f.sync_data()?;
+        if self.fsync {
+            f.sync_data()?;
+        }
         self.size = line.len() as u64 + 1;
         self.day = now.date_naive();
         self.header = header.to_vec();
@@ -132,7 +140,7 @@ impl RecordWriter {
         if self.file.is_some() && header != self.header {
             self.file = None; // field set changed
         }
-        if self.file.is_some() && (now.date_naive() != self.day || self.size >= self.max_bytes) {
+        if self.file.is_some() && ((self.daily && now.date_naive() != self.day) || self.size >= self.max_bytes) {
             self.rotate()?;
             self.header.clear();
         }
@@ -145,7 +153,9 @@ impl RecordWriter {
         let f = self.file.as_mut().ok_or_else(|| io::Error::other("no file"))?;
         writeln!(f, "{line}")?;
         f.flush()?;
-        f.sync_data()?;
+        if self.fsync {
+            f.sync_data()?;
+        }
         self.size += line.len() as u64 + 1;
         Ok(())
     }
@@ -154,12 +164,18 @@ impl RecordWriter {
 /// Appends `ts,field,old,new`.
 pub struct EventLog {
     path: PathBuf,
+    fsync: bool,
 }
 
 impl EventLog {
     /// Log at `path`.
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self { path, fsync: true }
+    }
+
+    /// `fsync` after every line.
+    pub fn set_fsync(&mut self, fsync: bool) {
+        self.fsync = fsync;
     }
 
     /// File path.
@@ -179,7 +195,10 @@ impl EventLog {
         }
         writeln!(f, "{},{},{},{}", csv_escape(&iso(now)), csv_escape(field), csv_escape(old), csv_escape(new))?;
         f.flush()?;
-        f.sync_data()
+        if self.fsync {
+            f.sync_data()?;
+        }
+        Ok(())
     }
 }
 
@@ -198,6 +217,8 @@ mod tests {
     use super::*;
     use apc_ups::FieldValue;
     use chrono::TimeZone;
+
+    const MAX_BYTES: u64 = 50 * 1024 * 1024;
 
     fn snap(names: &[&str], v: f64) -> Snapshot {
         Snapshot {
@@ -286,6 +307,28 @@ mod tests {
         assert!(n >= 2, "{n} files");
         assert!(d.path().join("records-20261130.csv").exists());
         assert!(d.path().join("records-20261130-2.csv").exists() || n >= 3);
+    }
+
+    #[test]
+    fn configure_applies_to_next_row() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("records.csv");
+        let mut w = RecordWriter::new(p.clone(), MAX_BYTES);
+        let s = snap(&["a", "b", "c"], 1.0);
+        w.write(at(30, 1), "interval", &s).unwrap();
+        w.write(at(30, 2), "interval", &s).unwrap();
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+        w.configure(50, true, false);
+        w.write(at(30, 3), "interval", &s).unwrap();
+        assert!(d.path().join("records-20261130.csv").exists(), "rotated at the lowered limit");
+        // daily rotation off: a different date does not rotate; on: it does
+        w.configure(MAX_BYTES, false, true);
+        w.write(at(30, 4), "interval", &s).unwrap();
+        w.write(at(29, 23), "interval", &s).unwrap();
+        assert_eq!(tail(&p, 10).unwrap().1.len(), 3);
+        w.configure(MAX_BYTES, true, true);
+        w.write(at(29, 22), "interval", &s).unwrap();
+        assert!(d.path().join("records-20261130-2.csv").exists());
     }
 
     #[test]

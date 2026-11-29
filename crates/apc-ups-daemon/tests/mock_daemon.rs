@@ -168,3 +168,112 @@ fn daemon_end_to_end() {
     assert_eq!(all.last().unwrap()[1], "event:daemon_stop");
     assert!(all.iter().any(|r| r[1] == "event:device_disconnected"));
 }
+
+struct Rig {
+    dir: tempfile::TempDir,
+    daemon: Daemon,
+    cfg: std::path::PathBuf,
+    rec: std::path::PathBuf,
+    c: Client,
+}
+
+fn rig(extra: &str) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("run/d.sock");
+    let cfg = dir.path().join("config.toml");
+    let rec = dir.path().join("logs/records.csv");
+    std::fs::write(&cfg, format!("[record]\nmode = \"off\"\ninterval_s = 0.1\nevent_poll_ms = 20\npath = \"{}\"\n{extra}", rec.display())).unwrap();
+    let hw = hw();
+    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg.clone(), factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))) }).unwrap();
+    let mut c = Client::connect(&sock).unwrap();
+    wait_for("device", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(true)));
+    Rig { dir, daemon, cfg, rec, c }
+}
+
+fn remote_code(e: &Error) -> &str {
+    match e {
+        Error::Remote { code, .. } => code,
+        _ => "?",
+    }
+}
+
+#[test]
+fn config_set_rotation_and_mode_live() {
+    let mut r = rig("");
+    // mode off: nothing is recorded beyond lifecycle (none in off mode)
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(rows(&r.rec).is_empty());
+    let n = r.c.call("config_set", json!({"key": "record.mode", "value": "interval"})).unwrap();
+    assert_eq!((n["old"].clone(), n["new"].clone(), n["applied"].clone()), (json!("off"), json!("interval"), json!(true)));
+    wait_for("interval rows", || (rows(&r.rec).len() >= 2).then_some(()));
+    assert!(std::fs::read_to_string(&r.cfg).unwrap().contains("mode = \"interval\""));
+    // tiny rotation size: rotates without restart
+    let n = r.c.call("config_set", json!({"key": "daemon.rotate_max_mb", "value": 0.01})).unwrap();
+    assert_eq!(n["old"], json!(50.0));
+    assert_eq!(n["restart_required"], json!(false));
+    wait_for("rotation", || {
+        std::fs::read_dir(r.dir.path().join("logs")).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("records-")).then_some(())
+    });
+    // mode off again stops rows
+    r.c.call("config_set", json!({"key": "record.mode", "value": "off"})).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let before = rows(&r.rec).len();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(rows(&r.rec).len(), before);
+    // fsync / log level / reconnect accepted live, record_get alias works
+    for (k, v) in [("daemon.fsync", json!(false)), ("daemon.log_level", json!("warn")), ("daemon.reconnect_s", json!(0.5)), ("daemon.rotate_daily", json!(false))] {
+        assert_eq!(r.c.call("config_set", json!({"key": k, "value": v})).unwrap()["applied"], json!(true), "{k}");
+    }
+    assert_eq!(r.c.call("record_get", Value::Null).unwrap()["mode"], json!("off"));
+    let g = r.c.call("config_get", json!({"key": "daemon.fsync"})).unwrap();
+    assert_eq!((g["value"].clone(), g["default"].clone()), (json!(false), json!(true)));
+    let all = r.c.call("config_get", Value::Null).unwrap();
+    assert_eq!(all["daemon"]["log_level"], json!("warn"));
+    assert_eq!(all["restart_required_keys"], json!(["daemon.socket"]));
+    assert_eq!(all["config_path"], json!(r.cfg.display().to_string()));
+    // restart-only key: persisted, reported, not applied
+    let n = r.c.call("config_set", json!({"key": "daemon.socket", "value": "/tmp/x.sock"})).unwrap();
+    assert_eq!((n["applied"].clone(), n["restart_required"].clone()), (json!(false), json!(true)));
+    // reset one key and all
+    let n = r.c.call("config_reset", json!({"key": "daemon.reconnect_s"})).unwrap();
+    assert_eq!(n["new"], json!(2.0));
+    r.c.call("config_reset", Value::Null).unwrap();
+    assert!(!std::fs::read_to_string(&r.cfg).unwrap().contains("off"));
+    apc_upsd::set_log_level(apc_upsd::config::LogLevel::Info);
+    drop(r.c);
+    r.daemon.stop();
+}
+
+#[test]
+fn config_reload_and_invalid_values() {
+    let mut r = rig("");
+    // invalid values: clear error, file untouched
+    let before = std::fs::read_to_string(&r.cfg).unwrap();
+    for (k, v) in [("record.mode", json!("sometimes")), ("record.interval_s", json!(0.0)), ("daemon.rotate_max_mb", json!("big")), ("daemon.log_level", json!("trace")), ("daemon.nope", json!(1)), ("record.mode", json!([1]))] {
+        let e = r.c.call("config_set", json!({"key": k, "value": v})).unwrap_err();
+        assert_eq!(remote_code(&e), "invalid_argument", "{k}");
+        assert!(e.to_string().contains(k.split('.').nth(1).unwrap()) || e.to_string().contains("scalar"), "{e}");
+    }
+    assert_eq!(std::fs::read_to_string(&r.cfg).unwrap(), before);
+    assert_eq!(r.c.call("config_get", json!({"key": "record.mode"})).unwrap()["value"], json!("off"));
+    // edit the file by hand, reload picks it up
+    let edited = before.replace("mode = \"off\"", "mode = \"interval\"") + "\n[daemon]\nlog_level = \"debug\"\n";
+    std::fs::write(&r.cfg, &edited).unwrap();
+    let n = r.c.call("config_reload", Value::Null).unwrap();
+    let keys: Vec<&str> = n["changed"].as_array().unwrap().iter().map(|c| c["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, vec!["record.mode", "daemon.log_level"]);
+    wait_for("rows after reload", || (rows(&r.rec).len() >= 2).then_some(()));
+    // broken file: reload fails, running config stays, file untouched
+    std::fs::write(&r.cfg, "[record]\nmode = \"zzz\"\n").unwrap();
+    let e = r.c.call("config_reload", Value::Null).unwrap_err();
+    assert_eq!(remote_code(&e), "invalid_config");
+    assert_eq!(std::fs::read_to_string(&r.cfg).unwrap(), "[record]\nmode = \"zzz\"\n");
+    assert_eq!(r.c.call("config_get", json!({"key": "record.mode"})).unwrap()["value"], json!("interval"));
+    // Daemon::reload (SIGHUP path) with a fixed file
+    std::fs::write(&r.cfg, edited.replace("interval", "event")).unwrap();
+    let n = r.daemon.reload().unwrap();
+    assert!(n["changed"].as_array().unwrap().iter().any(|c| c["key"] == "record.mode" && c["new"] == "event"));
+    apc_upsd::set_log_level(apc_upsd::config::LogLevel::Info);
+    drop(r.c);
+    r.daemon.stop();
+}
