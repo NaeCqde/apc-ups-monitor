@@ -1,65 +1,19 @@
 //! CSV writers: full-snapshot records (with rotation) and the event log.
 
+mod csv;
+mod event_log;
+mod rotate;
+
+pub use csv::{csv_escape, iso, parse_csv_line, tail};
+pub use event_log::EventLog;
+
 use apc_ups::Snapshot;
 use chrono::{DateTime, Local, NaiveDate};
+use csv::header_for;
+use rotate::free_name;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-
-/// ISO8601 with milliseconds and numeric offset.
-pub fn iso(now: DateTime<Local>) -> String {
-    now.format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
-}
-
-/// Quote a CSV cell when needed.
-pub fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
-}
-
-/// Split one CSV line (supports quotes).
-pub fn parse_csv_line(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (c, quoted) {
-            ('"', true) if chars.peek() == Some(&'"') => {
-                cur.push('"');
-                chars.next();
-            }
-            ('"', _) => quoted = !quoted,
-            (',', false) => out.push(std::mem::take(&mut cur)),
-            _ => cur.push(c),
-        }
-    }
-    out.push(cur);
-    out
-}
-
-fn suffixed(path: &Path, suffix: &str) -> PathBuf {
-    let stem = path.file_stem().map_or_else(|| "records".into(), |s| s.to_string_lossy().into_owned());
-    let ext = path.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
-    path.with_file_name(format!("{stem}-{suffix}{ext}"))
-}
-
-fn free_name(path: &Path, suffix: &str) -> PathBuf {
-    let mut p = suffixed(path, suffix);
-    let mut n = 2;
-    while p.exists() {
-        p = suffixed(path, &format!("{suffix}-{n}"));
-        n += 1;
-    }
-    p
-}
-
-fn header_for(snap: &Snapshot) -> Vec<String> {
-    ["timestamp", "trigger"].into_iter().map(String::from).chain(snap.fields.iter().map(|f| f.name.clone())).collect()
-}
 
 /// Writes one full snapshot per row.
 pub struct RecordWriter {
@@ -126,14 +80,6 @@ impl RecordWriter {
         Ok(())
     }
 
-    fn rotate(&mut self) -> io::Result<()> {
-        self.file = None;
-        let to = free_name(&self.base, &self.day.format("%Y%m%d").to_string());
-        std::fs::rename(&self.current, to)?;
-        self.current = self.base.clone();
-        Ok(())
-    }
-
     /// Append one row and flush it to disk.
     pub fn write(&mut self, now: DateTime<Local>, trigger: &str, snap: &Snapshot) -> io::Result<()> {
         let header = header_for(snap);
@@ -161,57 +107,6 @@ impl RecordWriter {
     }
 }
 
-/// Appends `ts,field,old,new`.
-pub struct EventLog {
-    path: PathBuf,
-    fsync: bool,
-}
-
-impl EventLog {
-    /// Log at `path`.
-    pub fn new(path: PathBuf) -> Self {
-        Self { path, fsync: true }
-    }
-
-    /// `fsync` after every line.
-    pub fn set_fsync(&mut self, fsync: bool) {
-        self.fsync = fsync;
-    }
-
-    /// File path.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Append one event.
-    pub fn append(&self, now: DateTime<Local>, field: &str, old: &str, new: &str) -> io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let fresh = std::fs::metadata(&self.path).map(|m| m.len() == 0).unwrap_or(true);
-        let mut f = OpenOptions::new().create(true).append(true).open(&self.path)?;
-        if fresh {
-            writeln!(f, "ts,field,old,new")?;
-        }
-        writeln!(f, "{},{},{},{}", csv_escape(&iso(now)), csv_escape(field), csv_escape(old), csv_escape(new))?;
-        f.flush()?;
-        if self.fsync {
-            f.sync_data()?;
-        }
-        Ok(())
-    }
-}
-
-/// Header and the last `n` rows of a CSV file.
-pub fn tail(path: &Path, n: usize) -> io::Result<(Vec<String>, Vec<Vec<String>>)> {
-    let text = std::fs::read_to_string(path)?;
-    let mut lines = text.lines();
-    let header = lines.next().map(parse_csv_line).unwrap_or_default();
-    let rows: Vec<Vec<String>> = lines.map(parse_csv_line).collect();
-    let skip = rows.len().saturating_sub(n);
-    Ok((header, rows.into_iter().skip(skip).collect()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,19 +126,6 @@ mod tests {
 
     fn at(d: u32, h: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 11, d, h, 0, 0).unwrap()
-    }
-
-    #[test]
-    fn iso_has_millis_and_offset() {
-        let s = iso(at(30, 4));
-        assert!(s.starts_with("2026-11-30T04:00:00.000"));
-        assert!(s.len() == 29 && (s.as_bytes()[23] == b'+' || s.as_bytes()[23] == b'-'), "{s}");
-    }
-
-    #[test]
-    fn csv_roundtrip() {
-        let l = format!("{},{}", csv_escape("a,b"), csv_escape("q\"x"));
-        assert_eq!(parse_csv_line(&l), vec!["a,b", "q\"x"]);
     }
 
     #[test]
