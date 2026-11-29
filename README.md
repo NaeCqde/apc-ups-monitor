@@ -57,16 +57,51 @@ apc-ups / python Client / C client ──socket──> apc-upsd ── device th
 ```
 
 - **Device thread**: one thread owns the `Ups` (hidapi is blocking); socket threads talk to it through a channel. Unplug/re-plug is
-  handled: retry every 2 s, requests meanwhile answer `{"code":"no_device"}`. SIGTERM/SIGINT: writes the stop row, removes the socket, exit 0.
+  handled: retry every `daemon.reconnect_s` (2 s), requests meanwhile answer `{"code":"no_device"}`. SIGTERM/SIGINT: writes the stop row, removes the socket, exit 0.
 - **Socket**: `$APC_UPS_SOCKET` or `~/Library/Application Support/apc-ups/apc-upsd.sock` (dir 0700, socket 0600).
   Config: `$APC_UPS_CONFIG` or `~/Library/Application Support/apc-ups/config.toml` (created with defaults). `apc-upsd --socket P --config P` overrides both.
 - **Protocol**: newline-delimited JSON, `{"id":1,"cmd":"..",..}` -> `{"id":1,"ok":true,"result":..}` or
   `{"id":1,"ok":false,"error":{"code","message"}}`. Commands: `ping`, `snapshot`, `set {name,value}`, `self_test {deep}`, `beep {mode: on|off|mute}` (addition),
-  `record_get`, `record_set {mode?,interval_s?,event_poll_ms?,path?,voltage_delta_v?}` (applies now and is saved to config.toml),
+  `config_get {key?}`, `config_set {key,value}`, `config_reload`, `config_reset {key?}` (see Live configuration),
+  `record_get`, `record_set {mode?,interval_s?,event_poll_ms?,path?,voltage_delta_v?}` (aliases for the `record.*` keys; applies now and is saved to config.toml),
   `log_tail {n, which: records|events}` (`which` is an addition), `subscribe {events,snapshots}` (after the ok line the daemon streams
   `{"event":{"ts","name","old","new"}}` / `{"snapshot":{..}}` until you disconnect). Writes use the same allowlist and range check as `Ups::set_field`; the daemon enables writes only for the one call.
 - **Clients**: Rust `apc_ups::client::Client` (feature `client`, default on, std only); C ABI `apc_ups_client_open/_call/_close` (raw request line in, raw response line out);
   Python `apc_ups.Client` (pure socket, `snapshot()`, `set()`, `record_get()/record_set()`, `subscribe()`).
+
+### Live configuration
+
+Everything in `config.toml` can be changed while `apc-upsd` runs. Every change is applied immediately and written to the file atomically
+(temp file + fsync + rename; comments in the file are not kept). A rejected value changes nothing, neither state nor file.
+
+```
+apc-ups config get [key]        # whole config, or one key
+apc-ups config set daemon.rotate_max_mb 5
+apc-ups config reset [key]      # default for one key / everything
+apc-ups config reload           # re-read the file after editing it by hand (also: kill -HUP <apc-upsd pid>)
+apc-ups config path             # config file path
+apc-ups config list             # keys: type, range, default, live
+```
+
+- Values are parsed as a JSON scalar (`5`, `0.5`, `true`, `"x"`), otherwise taken as a string. Arrays and objects are rejected.
+- Protocol: `config_get {key?}` (no key: `record`, `daemon`, `config_path`, `restart_required_keys`, `keys`), `config_set {key,value}` ->
+  `{key,old,new,applied,restart_required}`, `config_reload` -> `{path,changed:[{key,old,new,applied,restart_required}]}` (a file that does not parse is an
+  `invalid_config` error and the running config stays), `config_reset {key?}`. Bad key/type/range: `invalid_argument` with the key and the allowed range.
+- Keys that cannot change live (`restart_required`) are saved and reported, not applied.
+
+| key | type | range | default | live |
+|---|---|---|---|---|
+| `record.mode` | string | `interval\|event\|both\|off` | `both` | yes |
+| `record.interval_s` | number | >= 0.1 | 1.0 | yes |
+| `record.event_poll_ms` | integer | >= 10 | 100 | yes |
+| `record.path` | string | non-empty, `~` expanded | `~/Library/Logs/apc-ups/records.csv` | yes |
+| `record.voltage_delta_v` | number | > 0 | 2.0 | yes |
+| `daemon.reconnect_s` | number | 0.1..3600 | 2.0 | yes |
+| `daemon.rotate_max_mb` | number | 0.01..100000 | 50 | yes |
+| `daemon.rotate_daily` | boolean | | true | yes |
+| `daemon.fsync` | boolean | | true | yes |
+| `daemon.log_level` | string | `warn\|info\|debug` | `info` | yes |
+| `daemon.socket` | string | path, empty = default | empty | no (restart; `--socket` and `$APC_UPS_SOCKET` win) |
 
 ### Recording
 
@@ -81,8 +116,8 @@ path = "~/Library/Logs/apc-ups/records.csv"
 voltage_delta_v = 2.0
 ```
 
-- `records.csv`: `timestamp` (local, ISO8601, ms, numeric UTC offset), `trigger` (`interval`, `event:<field>`), then every snapshot field. Flushed and fsynced after every row.
-  A changed field set (other device) starts `records-<timestamp>.csv` instead of mixing columns; rotation daily or at 50 MB to `records-YYYYMMDD.csv`.
+- `records.csv`: `timestamp` (local, ISO8601, ms, numeric UTC offset), `trigger` (`interval`, `event:<field>`), then every snapshot field. Flushed after every row, and fsynced unless `daemon.fsync = false`.
+  A changed field set (other device) starts `records-<timestamp>.csv` instead of mixing columns; rotation daily (`daemon.rotate_daily`) or at `daemon.rotate_max_mb` (50 MB) to `records-YYYYMMDD.csv`.
 - **interval**: full snapshot every `interval_s` (snapshot takes ~0.1 s, so rows are ~1.004 s apart at 1 s).
 - **event**: every `event_poll_ms` only the cheap reports are read (all `status.*` flags, `test.result`, `input.voltage`; `status.*@..` mirrors are ignored) and diffed.
   A flag/test-result change, or `|input.voltage - last reported| >= voltage_delta_v`, is an event: one full snapshot, one row per event with `event:<field>`,
