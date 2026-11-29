@@ -2,7 +2,7 @@
 
 use crate::config::{Config, Mode, RecordConfig};
 use crate::events::{is_watched, Detector, Event};
-use crate::log;
+use crate::{log, log_debug, log_warn};
 use crate::protocol::{ApiError, Command};
 use crate::record::{self, EventLog, RecordWriter};
 use apc_ups::{BeeperMode, Error, Snapshot, TestKind, Ups};
@@ -78,7 +78,6 @@ pub struct Worker {
     pub shared: Arc<Shared>,
 }
 
-const RETRY: Duration = Duration::from_secs(2);
 const SLICE_MS: u64 = 50;
 
 struct State {
@@ -99,8 +98,9 @@ struct State {
 pub fn run(w: Worker, stop: Arc<AtomicBool>) {
     let now = Instant::now();
     let r = w.cfg.record.clone();
+    crate::set_log_level(w.cfg.daemon.log_level);
     let mut s = State {
-        writer: RecordWriter::new(r.records_path(), record::MAX_BYTES),
+        writer: RecordWriter::new(r.records_path(), 0),
         events: EventLog::new(r.events_path()),
         det: Detector::new(r.voltage_delta_v),
         ups: None,
@@ -112,6 +112,7 @@ pub fn run(w: Worker, stop: Arc<AtomicBool>) {
         first_connect: true,
         w,
     };
+    s.configure_writers();
     log(&format!("device thread started, record mode {:?}", s.w.cfg.record.mode));
     while !stop.load(Ordering::Relaxed) {
         loop {
@@ -138,7 +139,7 @@ impl State {
         let now = Instant::now();
         if self.ups.is_none() {
             if now >= self.next_retry {
-                self.next_retry = now + RETRY;
+                self.next_retry = now + self.w.cfg.daemon.reconnect();
                 self.try_connect();
             }
             // Idle wait that still wakes up for requests.
@@ -199,13 +200,13 @@ impl State {
 
     fn write_row(&mut self, trigger: &str, snap: &Snapshot) {
         if let Err(e) = self.writer.write(Local::now(), trigger, snap) {
-            log(&format!("record write failed: {e}"));
+            log_warn(&format!("record write failed: {e}"));
         }
     }
 
     fn write_event_log(&self, ev: &Event) {
         if let Err(e) = self.events.append(Local::now(), &ev.name, &ev.old, &ev.new) {
-            log(&format!("events.csv write failed: {e}"));
+            log_warn(&format!("events.csv write failed: {e}"));
         }
     }
 
@@ -229,14 +230,14 @@ impl State {
             Ok(u) => u,
             Err(Error::NoDevice) => return,
             Err(e) => {
-                log(&format!("cannot open UPS: {e}"));
+                log_warn(&format!("cannot open UPS: {e}"));
                 return;
             }
         };
         let snap = match ups.snapshot() {
             Ok(s) => s,
             Err(e) => {
-                log(&format!("UPS opened but not readable: {e}"));
+                log_warn(&format!("UPS opened but not readable: {e}"));
                 return;
             }
         };
@@ -256,10 +257,10 @@ impl State {
     }
 
     fn lost(&mut self, why: &Error) {
-        log(&format!("UPS lost: {why}; retrying every 2 s"));
+        log_warn(&format!("UPS lost: {why}; retrying every {} s", self.w.cfg.daemon.reconnect_s));
         self.ups = None;
         self.w.shared.connected.store(false, Ordering::Relaxed);
-        self.next_retry = Instant::now() + RETRY;
+        self.next_retry = Instant::now() + self.w.cfg.daemon.reconnect();
         let rows = self.lifecycle();
         let snap = self.last.clone();
         self.record_event(Event { name: "device_disconnected".into(), old: String::new(), new: String::new() }, snap.as_ref(), rows);
@@ -323,6 +324,7 @@ impl State {
     }
 
     fn handle(&mut self, req: Request) {
+        log_debug(&format!("request {:?}", req.cmd));
         let r = self.execute(req.cmd);
         let _ = req.reply.send(r);
     }
@@ -373,6 +375,10 @@ impl State {
             }
             Command::RecordGet => serde_json::to_value(self.rc()).map_err(|e| ApiError::new("internal", e.to_string())),
             Command::RecordSet(m) => self.record_set(m),
+            Command::ConfigGet { key } => self.config_get(key),
+            Command::ConfigSet { key, value } => self.config_set(key, value),
+            Command::ConfigReload => self.config_reload(),
+            Command::ConfigReset { key } => self.config_reset(key),
             Command::LogTail { n, which } => {
                 let path = match which.as_str() {
                     "records" => self.writer.current_path().to_path_buf(),
@@ -386,32 +392,103 @@ impl State {
         }
     }
 
+    fn configure_writers(&mut self) {
+        let dc = &self.w.cfg.daemon;
+        self.writer.configure(dc.rotate_max_bytes(), dc.rotate_daily, dc.fsync);
+        self.events.set_fsync(dc.fsync);
+    }
+
+    /// Make `new` the running config: every live setting takes effect now.
+    fn apply(&mut self, new: Config) {
+        let old = std::mem::replace(&mut self.w.cfg, new);
+        let cfg = self.w.cfg.clone();
+        if cfg.record.path != old.record.path {
+            self.writer = RecordWriter::new(cfg.record.records_path(), 0);
+            self.events = EventLog::new(cfg.record.events_path());
+        }
+        self.configure_writers();
+        self.det.set_voltage_delta(cfg.record.voltage_delta_v);
+        crate::set_log_level(cfg.daemon.log_level);
+        let now = Instant::now();
+        if cfg.record != old.record {
+            self.next_interval = now;
+            self.next_poll = now;
+        }
+        if cfg.daemon.reconnect_s != old.daemon.reconnect_s && self.ups.is_none() {
+            self.next_retry = self.next_retry.min(now + cfg.daemon.reconnect());
+        }
+        for c in old.changes(&cfg) {
+            log(&format!("config {} = {} (was {}){}", c.key, c.new, c.old, if c.live { "" } else { ", restart required" }));
+        }
+    }
+
+    /// Persist `new` (if a path is known), then apply it.
+    fn commit(&mut self, new: Config) -> Result<Vec<crate::config::Change>, ApiError> {
+        if let Some(p) = &self.w.cfg_path {
+            new.save(p).map_err(|e| ApiError::new("io_error", e))?;
+        }
+        let ch = self.w.cfg.changes(&new);
+        self.apply(new);
+        Ok(ch)
+    }
+
+    fn config_err(e: String) -> ApiError {
+        ApiError::new("invalid_argument", e)
+    }
+
+    fn config_get(&self, key: Option<String>) -> Reply {
+        let cfg = &self.w.cfg;
+        match key {
+            None => Ok(cfg.describe(self.w.cfg_path.as_deref())),
+            Some(k) => {
+                let value = cfg.get(&k).map_err(Self::config_err)?;
+                let spec = crate::config::KEYS.iter().find(|s| s.key == k);
+                Ok(json!({"key": k, "value": value, "default": Config::default().get(&k).ok(), "live": spec.map(|s| s.live)}))
+            }
+        }
+    }
+
+    fn config_set(&mut self, key: String, value: Value) -> Reply {
+        let new = self.w.cfg.set(&key, value).map_err(Self::config_err)?;
+        self.config_result(&key, new)
+    }
+
+    fn config_result(&mut self, key: &str, new: Config) -> Reply {
+        let old_v = self.w.cfg.get(key).map_err(Self::config_err)?;
+        let new_v = new.get(key).map_err(Self::config_err)?;
+        let live = crate::config::KEYS.iter().find(|s| s.key == key).is_none_or(|s| s.live);
+        self.commit(new)?;
+        let restart = !live && old_v != new_v;
+        Ok(json!({"key": key, "old": old_v, "new": new_v, "applied": !restart, "restart_required": restart}))
+    }
+
+    fn config_reset(&mut self, key: Option<String>) -> Reply {
+        let new = self.w.cfg.reset(key.as_deref()).map_err(Self::config_err)?;
+        if let Some(k) = key {
+            return self.config_result(&k, new);
+        }
+        let ch = self.commit(new)?;
+        Ok(json!({"changed": ch.iter().map(crate::config::Change::to_json).collect::<Vec<_>>()}))
+    }
+
+    fn config_reload(&mut self) -> Reply {
+        let Some(p) = self.w.cfg_path.clone() else { return Err(ApiError::new("invalid_argument", "daemon has no config file")) };
+        let new = Config::load(&p).map_err(|e| ApiError::new("invalid_config", e))?;
+        let ch = self.w.cfg.changes(&new);
+        self.apply(new);
+        log(&format!("config reloaded from {}: {} change(s)", p.display(), ch.len()));
+        Ok(json!({"path": p.display().to_string(), "changed": ch.iter().map(crate::config::Change::to_json).collect::<Vec<_>>()}))
+    }
+
     fn record_set(&mut self, m: serde_json::Map<String, Value>) -> Reply {
-        let mut cur = serde_json::to_value(self.rc()).map_err(|e| ApiError::new("internal", e.to_string()))?;
-        let obj = cur.as_object_mut().ok_or_else(|| ApiError::new("internal", "config is not an object"))?;
+        let mut new = self.w.cfg.clone();
         for (k, v) in m {
-            if !obj.contains_key(&k) {
+            if self.w.cfg.get(&format!("record.{k}")).is_err() {
                 return Err(ApiError::new("invalid_argument", format!("unknown record setting: {k}")));
             }
-            obj.insert(k, v);
+            new = new.set(&format!("record.{k}"), v).map_err(Self::config_err)?;
         }
-        let new: RecordConfig = serde_json::from_value(cur).map_err(|e| ApiError::new("invalid_argument", e.to_string()))?;
-        new.validate().map_err(|e| ApiError::new("invalid_argument", e))?;
-        let cfg = Config { record: new.clone() };
-        if let Some(p) = &self.w.cfg_path {
-            cfg.save(p).map_err(|e| ApiError::new("io_error", e))?;
-        }
-        let paths_changed = new.path != self.rc().path;
-        self.w.cfg = cfg;
-        if paths_changed {
-            self.writer = RecordWriter::new(new.records_path(), record::MAX_BYTES);
-            self.events = EventLog::new(new.events_path());
-        }
-        self.det.set_voltage_delta(new.voltage_delta_v);
-        let now = Instant::now();
-        self.next_interval = now;
-        self.next_poll = now;
-        log(&format!("record config changed: {:?}", new));
-        serde_json::to_value(&new).map_err(|e| ApiError::new("internal", e.to_string()))
+        self.commit(new)?;
+        serde_json::to_value(self.rc()).map_err(|e| ApiError::new("internal", e.to_string()))
     }
 }

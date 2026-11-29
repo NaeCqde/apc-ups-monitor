@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use crate::device::{self, Factory, Message, Request, Shared, Subscriber, Worker};
-use crate::log;
+use crate::{log, log_warn};
 use crate::protocol::{err_response, ok_response, parse_request, ApiError, Command};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -28,6 +28,7 @@ pub struct Options {
 /// A running daemon.
 pub struct Daemon {
     stop: Arc<AtomicBool>,
+    tx: Sender<Request>,
     socket: PathBuf,
     threads: Vec<JoinHandle<()>>,
 }
@@ -36,6 +37,7 @@ impl Daemon {
     /// Bind the socket and start the device and accept threads.
     pub fn start(opts: Options) -> Result<Daemon, String> {
         let cfg = Config::load_or_create(&opts.config_path)?;
+        crate::set_log_level(cfg.daemon.log_level);
         let sock = opts.socket;
         if let Some(dir) = sock.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -58,6 +60,7 @@ impl Daemon {
         let worker = Worker { factory: opts.factory, cfg, cfg_path: Some(opts.config_path), rx, shared: shared.clone() };
         let st = stop.clone();
         let dev = std::thread::Builder::new().name("device".into()).spawn(move || device::run(worker, st)).map_err(|e| e.to_string())?;
+        let acc_tx = tx.clone();
         let st = stop.clone();
         let acc = std::thread::Builder::new()
             .name("accept".into())
@@ -65,19 +68,26 @@ impl Daemon {
                 while !st.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((conn, _)) => {
-                            let (tx, shared, st) = (tx.clone(), shared.clone(), st.clone());
+                            let (tx, shared, st) = (acc_tx.clone(), shared.clone(), st.clone());
                             let _ = std::thread::Builder::new().name("conn".into()).spawn(move || serve(conn, tx, shared, st));
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
                         Err(e) => {
-                            log(&format!("accept failed: {e}"));
+                            log_warn(&format!("accept failed: {e}"));
                             std::thread::sleep(Duration::from_millis(500));
                         }
                     }
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Daemon { stop, socket: sock, threads: vec![dev, acc] })
+        Ok(Daemon { stop, tx, socket: sock, threads: vec![dev, acc] })
+    }
+
+    /// Re-read config.toml and apply it (what SIGHUP does).
+    pub fn reload(&self) -> Result<serde_json::Value, ApiError> {
+        let (rtx, rrx) = channel();
+        self.tx.send(Request { cmd: Command::ConfigReload, reply: rtx }).map_err(|_| ApiError::new("shutting_down", "daemon is stopping"))?;
+        rrx.recv_timeout(Duration::from_secs(10)).map_err(|_| ApiError::new("timeout", "device thread did not answer"))?
     }
 
     /// Stop the threads (writes the stop row), remove the socket.
