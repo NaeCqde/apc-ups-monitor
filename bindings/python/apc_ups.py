@@ -183,7 +183,7 @@ class Client:
         return self.call("record_get")
 
     def record_set(self, **kw):
-        """mode, interval_s, event_poll_ms, path, voltage_delta_v. Applies now and persists."""
+        """mode, interval_s, event_poll_ms, dir, voltage_delta_v. Applies now and persists."""
         return self.call("record_set", **kw)
 
     def log_tail(self, n=20, which="records"):
