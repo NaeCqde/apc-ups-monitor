@@ -53,7 +53,7 @@ macOS lets only one process open the UPS. `apc-upsd` is that process; the CLI an
 
 ```
 apc-ups / python Client / C client ──socket──> apc-upsd (tokio tasks) ──mpsc/oneshot──> device thread (owns Ups) ── USB HID
-                                                     └── records.csv, events.csv
+                                                     └── <dir>/records/*.csv, <dir>/events/*.csv
 ```
 
 - **Device thread**: one dedicated `std::thread` owns the `Ups` (hidapi is blocking, so no `spawn_blocking` per call). It also owns all pacing that needs the bus
@@ -65,13 +65,13 @@ apc-ups / python Client / C client ──socket──> apc-upsd (tokio tasks) �
   `current_thread` was chosen because the runtime only serves a handful of local clients and signals and does nothing CPU-heavy; the blocking HID work is on its own thread anyway, so more workers would add nothing.
 - **Sync on purpose**: `apc-ups-core` (FFI), its `client` module (std only), the CLI. The device thread's request intake is a poll of the mpsc channel every loop turn (<= 50 ms with a device, 10 ms without), not an async wait.
 - **Source layout** (`crates/apc-ups-daemon/src`): `main.rs` (args, signals), `server.rs` (socket + lifecycle), `device/` (`mod.rs` thread + loop, `connect.rs` reconnect/loss/finish, `poll.rs` status poll + event glue + recording,
-  `commands.rs` request execution, `settings.rs` live config), `config.rs`, `events.rs`, `record.rs`, `protocol.rs`.
+  `commands.rs` request execution, `settings.rs` live config), `config/`, `events.rs`, `record/` (`daily.rs` one file per date, `migrate.rs`), `protocol.rs`.
 - **Socket**: `$APC_UPS_SOCKET` or `~/Library/Application Support/apc-ups/apc-upsd.sock` (dir 0700, socket 0600).
   Config: `$APC_UPS_CONFIG` or `~/Library/Application Support/apc-ups/config.toml` (created with defaults). `apc-upsd --socket P --config P` overrides both.
 - **Protocol**: newline-delimited JSON, `{"id":1,"cmd":"..",..}` -> `{"id":1,"ok":true,"result":..}` or
   `{"id":1,"ok":false,"error":{"code","message"}}`. Commands: `ping`, `snapshot`, `set {name,value}`, `self_test {deep}`, `beep {mode: on|off|mute}` (addition),
   `config_get {key?}`, `config_set {key,value}`, `config_reload`, `config_reset {key?}` (see Live configuration),
-  `record_get`, `record_set {mode?,interval_s?,event_poll_ms?,path?,voltage_delta_v?}` (aliases for the `record.*` keys; applies now and is saved to config.toml),
+  `record_get`, `record_set {mode?,interval_s?,event_poll_ms?,dir?,voltage_delta_v?}` (aliases for the `record.*` keys; applies now and is saved to config.toml),
   `log_tail {n, which: records|events}` (`which` is an addition), `subscribe {events,snapshots}` (after the ok line the daemon streams
   `{"event":{"ts","name","old","new"}}` / `{"snapshot":{..}}` until you disconnect). Writes use the same allowlist and range check as `Ups::set_field`; the daemon enables writes only for the one call.
 - **Clients**: Rust `apc_ups::client::Client` (feature `client`, default on, std only); C ABI `apc_ups_client_open/_call/_close` (raw request line in, raw response line out);
@@ -84,7 +84,7 @@ Everything in `config.toml` can be changed while `apc-upsd` runs. Every change i
 
 ```
 apc-ups config get [key]        # whole config, or one key
-apc-ups config set daemon.rotate_max_mb 5
+apc-ups config set daemon.reconnect_s 5
 apc-ups config reset [key]      # default for one key / everything
 apc-ups config reload           # re-read the file after editing it by hand (also: kill -HUP <apc-upsd pid>)
 apc-ups config path             # config file path
@@ -102,37 +102,41 @@ apc-ups config list             # keys: type, range, default, live
 | `record.mode` | string | `interval\|event\|both\|off` | `both` | yes |
 | `record.interval_s` | number | >= 0.1 | 1.0 | yes |
 | `record.event_poll_ms` | integer | >= 10 | 100 | yes |
-| `record.path` | string | non-empty, `~` expanded | `~/Library/Logs/apc-ups/records.csv` | yes |
+| `record.dir` | string | non-empty, `~` expanded | `~/Library/Logs/apc-ups` | yes |
 | `record.voltage_delta_v` | number | > 0 | 2.0 | yes |
 | `daemon.reconnect_s` | number | 0.1..3600 | 2.0 | yes |
-| `daemon.rotate_max_mb` | number | 0.01..100000 | 50 | yes |
-| `daemon.rotate_daily` | boolean | | true | yes |
 | `daemon.fsync` | boolean | | true | yes |
 | `daemon.log_level` | string | `warn\|info\|debug` | `info` | yes |
 | `daemon.socket` | string | path, empty = default | empty | no (restart; `--socket` and `$APC_UPS_SOCKET` win) |
 
 ### Recording
 
-`[record]` in config.toml, switchable at runtime with `apc-ups record set --mode interval|event|both|off [--interval 1.0] [--event-poll-ms 100] [--path ..] [--voltage-delta 2]`.
+`[record]` in config.toml, switchable at runtime with `apc-ups record set --mode interval|event|both|off [--interval 1.0] [--event-poll-ms 100] [--dir ..] [--voltage-delta 2]`.
 
 ```toml
 [record]
 mode = "both"          # interval | event | both | off
 interval_s = 1.0
 event_poll_ms = 100
-path = "~/Library/Logs/apc-ups/records.csv"
+dir = "~/Library/Logs/apc-ups"   # records/ and events/ are created inside
 voltage_delta_v = 2.0
 ```
 
-- `records.csv`: `timestamp` (local, ISO8601, ms, numeric UTC offset), `trigger` (`interval`, `event:<field>`), then every snapshot field. Flushed after every row, and fsynced unless `daemon.fsync = false`.
-  A changed field set (other device) starts `records-<timestamp>.csv` instead of mixing columns; rotation daily (`daemon.rotate_daily`) or at `daemon.rotate_max_mb` (50 MB) to `records-YYYYMMDD.csv`.
+- Layout: `<dir>/records/records-YYYY-MM-DD.csv` and `<dir>/events/events-YYYY-MM-DD.csv`, one file per **local** date, folders created as needed.
+  Files rotate only by date (never by size): each row goes to the file of its own timestamp's date, so the daemon switches at local midnight. Every new file gets a header.
+  If an existing file has a different header (other device), rows go to `<name>-2.csv`, `-3`, ... instead of mixing columns.
+- Records: `timestamp` (local, ISO8601, ms, numeric UTC offset), `trigger` (`interval`, `event:<field>`), then every snapshot field. Flushed after every row, and fsynced unless `daemon.fsync = false`.
+- Removed keys `record.path`, `daemon.rotate_max_mb`, `daemon.rotate_daily`: an old config.toml that still has them loads (they are ignored with one log warning; an old `record.path`'s parent folder becomes
+  `record.dir` if that is absent); `config set` on them is rejected.
+- Migration at daemon start: an old `<dir>/records.csv` / `<dir>/events.csv` is moved into the new folders under the local date of its last row (a taken name gets `-2`); no data is changed.
+  Older rotated files (`records-YYYYMMDD.csv`) in `<dir>` are left where they are.
 - **interval**: full snapshot every `interval_s` (snapshot takes ~0.1 s, so rows are ~1.004 s apart at 1 s).
 - **event**: every `event_poll_ms` only the cheap reports are read (all `status.*` flags, `test.result`, `input.voltage`; `status.*@..` mirrors are ignored) and diffed.
   A flag/test-result change, or `|input.voltage - last reported| >= voltage_delta_v`, is an event: one full snapshot, one row per event with `event:<field>`,
-  a line in `events.csv` (`ts,field,old,new`, next to records.csv), and a push to subscribers. `both` = both. `off` writes nothing (requests are still served).
+  a line in the day's events file (`ts,field,old,new`), and a push to subscribers. `both` = both. `off` writes nothing (requests are still served).
 - Lifecycle rows (any mode except off): `event:daemon_start` (when the UPS is first read), `event:daemon_stop`, `event:device_disconnected` (values are the last snapshot, so stale),
   `event:device_reconnected`.
-- `apc-ups events [--follow]` prints `events.csv` rows and then live events.
+- `apc-ups events [--follow]` prints the last rows of the newest events file and then live events.
 
 ### launchd
 
@@ -249,7 +253,7 @@ Unknown usages are exposed as `usage_PPPP_UUUU` (vendor page 0xFF86 is raw; its 
 
 Covered (read): battery charge, runtime remaining, load %, input and battery voltage, transfer voltages, on-battery / charging /
 replace-battery / overload / low-battery flags, last self-test result, beeper state, device identity and manufacture date,
-logging (`watch --csv`, and the daemon's `records.csv` / `events.csv` with time- or event-based modes).
+logging (`watch --csv`, and the daemon's dated `records/` and `events/` files with time- or event-based modes).
 Covered (write, **implemented but not tested on the real UPS**): transfer voltages, sensitivity, low-battery thresholds, shutdown delay, beeper, battery self test.
 
 Not covered: automatic OS shutdown on low battery / power failure, event notifications and alerts, scheduled shutdowns/tests,
