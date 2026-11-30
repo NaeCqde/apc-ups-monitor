@@ -102,7 +102,7 @@ enum ConfigCmd {
     },
     /// Set a key (applied now and saved); value is a JSON scalar, else a string
     Set {
-        /// Dotted key, e.g. daemon.rotate_max_mb
+        /// Dotted key, e.g. daemon.reconnect_s
         key: String,
         /// Value: 5, 0.5, true, "text" or bare text
         value: String,
@@ -135,9 +135,9 @@ enum RecordCmd {
         /// Poll period for event detection (ms)
         #[arg(long)]
         event_poll_ms: Option<u64>,
-        /// Records CSV path
+        /// Folder for records/ and events/ (one CSV per local date)
         #[arg(long)]
-        path: Option<String>,
+        dir: Option<String>,
         /// Input voltage change that counts as an event (V)
         #[arg(long)]
         voltage_delta: Option<f64>,

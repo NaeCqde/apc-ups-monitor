@@ -19,7 +19,7 @@ pub fn run(follow: bool, n: usize) -> Result<(), Error> {
                 println!("{} {} {} -> {}", g(0), g(1), g(2), g(3));
             }
         }
-        Err(Error::Remote { .. }) if follow => {} // no events.csv yet
+        Err(Error::Remote { .. }) if follow => {} // no event file yet
         Err(e) => return Err(e),
     }
     if follow {
