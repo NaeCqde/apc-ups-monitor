@@ -42,11 +42,11 @@ pub const KEYS: &[KeySpec] = &[
         about: "status poll period for event detection",
     },
     KeySpec {
-        key: "record.path",
+        key: "record.dir",
         ty: "string",
         range: "non-empty path, ~ expanded",
         live: true,
-        about: "records.csv path (events.csv next to it)",
+        about: "folder with records/ and events/ (one CSV per local date)",
     },
     KeySpec {
         key: "record.voltage_delta_v",
@@ -61,20 +61,6 @@ pub const KEYS: &[KeySpec] = &[
         range: "0.1..3600",
         live: true,
         about: "seconds between reconnect attempts",
-    },
-    KeySpec {
-        key: "daemon.rotate_max_mb",
-        ty: "number",
-        range: "0.01..100000",
-        live: true,
-        about: "rotate records.csv at this size (MB)",
-    },
-    KeySpec {
-        key: "daemon.rotate_daily",
-        ty: "boolean",
-        range: "true|false",
-        live: true,
-        about: "rotate records.csv at local midnight",
     },
     KeySpec {
         key: "daemon.fsync",
@@ -98,6 +84,17 @@ pub const KEYS: &[KeySpec] = &[
         about: "socket path (--socket and $APC_UPS_SOCKET win)",
     },
 ];
+
+/// Why a removed key cannot be set (None for every other key).
+pub fn removed_key_message(key: &str) -> Option<String> {
+    let why = match key {
+        "record.path" => "replaced by record.dir (folder with records/ and events/)",
+        "daemon.rotate_max_mb" => "removed: files rotate only by date, never by size",
+        "daemon.rotate_daily" => "removed: files always rotate daily",
+        _ => return None,
+    };
+    Some(format!("config key `{key}` {why}"))
+}
 
 /// Keys that need a restart.
 pub fn restart_keys() -> Vec<&'static str> {
@@ -139,6 +136,9 @@ impl Config {
 
     /// A copy with `key` set to `value` (JSON scalar), type- and range-checked.
     pub fn set(&self, key: &str, value: Value) -> Result<Config, String> {
+        if let Some(m) = removed_key_message(key) {
+            return Err(m);
+        }
         let spec = KEYS
             .iter()
             .find(|k| k.key == key)
@@ -220,12 +220,13 @@ mod tests {
             Mode::Off
         );
         assert_eq!(
-            c.set("daemon.rotate_max_mb", json!(1))
-                .unwrap()
-                .daemon
-                .rotate_max_mb,
-            1.0
+            c.set("record.dir", json!("/x")).unwrap().record.dir,
+            "/x"
         );
+        for k in ["record.path", "daemon.rotate_max_mb", "daemon.rotate_daily"] {
+            let e = c.set(k, json!(1)).unwrap_err();
+            assert!(e.contains(k) && (e.contains("replaced") || e.contains("removed")), "{e}");
+        }
         assert!(c
             .set("record.mode", json!("nope"))
             .unwrap_err()

@@ -63,8 +63,8 @@ impl State {
             Command::ConfigReset { key } => self.config_reset(key),
             Command::LogTail { n, which } => {
                 let path = match which.as_str() {
-                    "records" => self.writer.current_path().to_path_buf(),
-                    "events" => self.events.path().to_path_buf(),
+                    "records" => self.writer.current_path(),
+                    "events" => self.events.path(),
                     _ => return Err(ApiError::new("invalid_argument", "which must be records or events")),
                 };
                 let (header, rows) = record::tail(&path, n).map_err(|e| ApiError::new("io_error", format!("{}: {e}", path.display())))?;

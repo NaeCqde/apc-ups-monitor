@@ -108,9 +108,12 @@ pub fn run(w: Worker, stop: Arc<AtomicBool>) {
     let now = Instant::now();
     let r = w.cfg.record.clone();
     crate::set_log_level(w.cfg.daemon.log_level);
+    for m in record::migrate_legacy(&r.log_dir()) {
+        log(&m);
+    }
     let mut s = State {
-        writer: RecordWriter::new(r.records_path(), 0),
-        events: EventLog::new(r.events_path()),
+        writer: RecordWriter::new(r.records_dir()),
+        events: EventLog::new(r.events_dir()),
         det: Detector::new(r.voltage_delta_v),
         ups: None,
         last: None,

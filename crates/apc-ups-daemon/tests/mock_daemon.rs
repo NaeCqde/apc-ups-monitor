@@ -79,8 +79,15 @@ fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
     panic!("timeout waiting for {what}");
 }
 
+/// Rows (without header) of one CSV file, or of every CSV file in a folder in name order.
 fn rows(path: &std::path::Path) -> Vec<Vec<String>> {
-    std::fs::read_to_string(path).map(|t| t.lines().skip(1).map(apc_upsd::record::parse_csv_line).collect()).unwrap_or_default()
+    let mut files: Vec<_> = if path.is_dir() { std::fs::read_dir(path).unwrap().flatten().map(|e| e.path()).collect() } else { vec![path.to_path_buf()] };
+    files.sort();
+    files.iter().flat_map(|f| std::fs::read_to_string(f).unwrap_or_default().lines().skip(1).map(apc_upsd::record::parse_csv_line).collect::<Vec<_>>()).collect()
+}
+
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -88,8 +95,8 @@ async fn daemon_end_to_end() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("run/d.sock");
     let cfg = dir.path().join("config.toml");
-    let rec = dir.path().join("logs/records.csv");
-    std::fs::write(&cfg, format!("[record]\nmode = \"event\"\ninterval_s = 0.2\nevent_poll_ms = 20\npath = \"{}\"\n", rec.display())).unwrap();
+    let rec = dir.path().join("logs/records");
+    std::fs::write(&cfg, format!("[record]\nmode = \"event\"\ninterval_s = 0.2\nevent_poll_ms = 20\ndir = \"{}\"\n", dir.path().join("logs").display())).unwrap();
     let hw = hw();
     let h2 = hw.clone();
     let daemon = Daemon::start(Options {
@@ -146,7 +153,7 @@ async fn daemon_end_to_end() {
     assert_eq!(ev["event"]["old"], json!("1"));
     assert_eq!(ev["event"]["new"], json!("0"));
     wait_for("event row", || rows(&rec).iter().any(|r| r[1] == "event:status.ac_present").then_some(()));
-    let evs = rows(&dir.path().join("logs/events.csv"));
+    let evs = rows(&dir.path().join("logs/events"));
     assert!(evs.iter().any(|r| r[1] == "status.ac_present" && r[3] == "0"));
     let tail = c.call("log_tail", json!({"n": 2})).unwrap();
     assert_eq!(tail["rows"].as_array().unwrap().len(), 2);
@@ -182,8 +189,8 @@ async fn rig(extra: &str) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("run/d.sock");
     let cfg = dir.path().join("config.toml");
-    let rec = dir.path().join("logs/records.csv");
-    std::fs::write(&cfg, format!("[record]\nmode = \"off\"\ninterval_s = 0.1\nevent_poll_ms = 20\npath = \"{}\"\n{extra}", rec.display())).unwrap();
+    let rec = dir.path().join("logs/records");
+    std::fs::write(&cfg, format!("[record]\nmode = \"off\"\ninterval_s = 0.1\nevent_poll_ms = 20\ndir = \"{}\"\n{extra}", dir.path().join("logs").display())).unwrap();
     let hw = hw();
     let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg.clone(), factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))) }).await.unwrap();
     let mut c = Client::connect(&sock).unwrap();
@@ -199,7 +206,7 @@ fn remote_code(e: &Error) -> &str {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn config_set_rotation_and_mode_live() {
+async fn config_set_layout_and_mode_live() {
     let mut r = rig("").await;
     // mode off: nothing is recorded beyond lifecycle (none in off mode)
     std::thread::sleep(Duration::from_millis(400));
@@ -208,13 +215,12 @@ async fn config_set_rotation_and_mode_live() {
     assert_eq!((n["old"].clone(), n["new"].clone(), n["applied"].clone()), (json!("off"), json!("interval"), json!(true)));
     wait_for("interval rows", || (rows(&r.rec).len() >= 2).then_some(()));
     assert!(std::fs::read_to_string(&r.cfg).unwrap().contains("mode = \"interval\""));
-    // tiny rotation size: rotates without restart
-    let n = r.c.call("config_set", json!({"key": "daemon.rotate_max_mb", "value": 0.01})).unwrap();
-    assert_eq!(n["old"], json!(50.0));
-    assert_eq!(n["restart_required"], json!(false));
-    wait_for("rotation", || {
-        std::fs::read_dir(r.dir.path().join("logs")).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("records-")).then_some(())
-    });
+    // dated files in separate folders; no size rotation key any more
+    let name = format!("records-{}.csv", today());
+    assert!(r.rec.join(&name).exists(), "{:?}", std::fs::read_dir(&r.rec).unwrap().collect::<Vec<_>>());
+    let e = r.c.call("config_set", json!({"key": "daemon.rotate_max_mb", "value": 0.01})).unwrap_err();
+    assert_eq!(remote_code(&e), "invalid_argument");
+    assert!(e.to_string().contains("daemon.rotate_max_mb") && e.to_string().contains("removed"), "{e}");
     // mode off again stops rows
     r.c.call("config_set", json!({"key": "record.mode", "value": "off"})).unwrap();
     std::thread::sleep(Duration::from_millis(300));
@@ -222,7 +228,7 @@ async fn config_set_rotation_and_mode_live() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(rows(&r.rec).len(), before);
     // fsync / log level / reconnect accepted live, record_get alias works
-    for (k, v) in [("daemon.fsync", json!(false)), ("daemon.log_level", json!("warn")), ("daemon.reconnect_s", json!(0.5)), ("daemon.rotate_daily", json!(false))] {
+    for (k, v) in [("daemon.fsync", json!(false)), ("daemon.log_level", json!("warn")), ("daemon.reconnect_s", json!(0.5))] {
         assert_eq!(r.c.call("config_set", json!({"key": k, "value": v})).unwrap()["applied"], json!(true), "{k}");
     }
     assert_eq!(r.c.call("record_get", Value::Null).unwrap()["mode"], json!("off"));
@@ -250,7 +256,7 @@ async fn config_reload_and_invalid_values() {
     let mut r = rig("").await;
     // invalid values: clear error, file untouched
     let before = std::fs::read_to_string(&r.cfg).unwrap();
-    for (k, v) in [("record.mode", json!("sometimes")), ("record.interval_s", json!(0.0)), ("daemon.rotate_max_mb", json!("big")), ("daemon.log_level", json!("trace")), ("daemon.nope", json!(1)), ("record.mode", json!([1]))] {
+    for (k, v) in [("record.mode", json!("sometimes")), ("record.interval_s", json!(0.0)), ("daemon.rotate_max_mb", json!(5)), ("record.path", json!("/x")), ("daemon.log_level", json!("trace")), ("daemon.nope", json!(1)), ("record.mode", json!([1]))] {
         let e = r.c.call("config_set", json!({"key": k, "value": v})).unwrap_err();
         assert_eq!(remote_code(&e), "invalid_argument", "{k}");
         assert!(e.to_string().contains(k.split('.').nth(1).unwrap()) || e.to_string().contains("scalar"), "{e}");
@@ -277,4 +283,48 @@ async fn config_reload_and_invalid_values() {
     apc_upsd::set_log_level(apc_upsd::config::LogLevel::Info);
     drop(r.c);
     r.daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn folder_layout_and_record_set_dir() {
+    let mut r = rig("").await;
+    r.c.call("config_set", json!({"key": "record.mode", "value": "interval"})).unwrap();
+    let logs = r.dir.path().join("logs");
+    wait_for("rows", || (rows(&logs.join("records")).len() >= 2).then_some(()));
+    let names: Vec<String> = std::fs::read_dir(logs.join("records")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec![format!("records-{}.csv", today())]);
+    assert!(!logs.join("records.csv").exists());
+    // moving the dir at runtime starts the new layout there
+    let other = r.dir.path().join("other");
+    let n = r.c.call("record_set", json!({"dir": other.display().to_string()})).unwrap();
+    assert_eq!(n["dir"], json!(other.display().to_string()));
+    wait_for("rows in new dir", || (!rows(&other.join("records")).is_empty()).then_some(()));
+    let e = r.c.call("record_set", json!({"path": "/x"})).unwrap_err();
+    assert!(e.to_string().contains("record.dir"), "{e}");
+    r.c.call("config_set", json!({"key": "record.mode", "value": "event"})).unwrap();
+    drop(r.c);
+    r.daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_config_and_files_are_migrated_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("records.csv"), "timestamp,trigger,a\n2026-11-20T10:00:00.000+09:00,interval,1\n").unwrap();
+    std::fs::write(logs.join("events.csv"), "ts,field,old,new\n2026-11-20T10:00:00.000+09:00,x,1,0\n").unwrap();
+    let cfg = dir.path().join("config.toml");
+    std::fs::write(&cfg, format!("[record]\nmode = \"off\"\npath = \"{}/records.csv\"\n[daemon]\nrotate_max_mb = 5\nrotate_daily = true\n", logs.display())).unwrap();
+    let hw = hw();
+    let sock = dir.path().join("run/d.sock");
+    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg, factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))) }).await.unwrap();
+    let mut c = Client::connect(&sock).unwrap();
+    wait_for("device", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(true)));
+    assert_eq!(c.call("config_get", json!({"key": "record.dir"})).unwrap()["value"], json!(logs.display().to_string()));
+    assert!(c.call("config_get", json!({"key": "daemon.rotate_max_mb"})).is_err());
+    wait_for("migration", || (!logs.join("records.csv").exists() && !logs.join("events.csv").exists()).then_some(()));
+    assert_eq!(rows(&logs.join("records")).len(), 1);
+    assert_eq!(rows(&logs.join("events")).len(), 1);
+    drop(c);
+    daemon.stop().await;
 }

@@ -7,7 +7,7 @@ use super::*;
 impl State {
     pub(super) fn configure_writers(&mut self) {
         let dc = &self.w.cfg.daemon;
-        self.writer.configure(dc.rotate_max_bytes(), dc.rotate_daily, dc.fsync);
+        self.writer.configure(dc.fsync);
         self.events.set_fsync(dc.fsync);
     }
 
@@ -15,9 +15,9 @@ impl State {
     pub(super) fn apply(&mut self, new: Config) {
         let old = std::mem::replace(&mut self.w.cfg, new);
         let cfg = self.w.cfg.clone();
-        if cfg.record.path != old.record.path {
-            self.writer = RecordWriter::new(cfg.record.records_path(), 0);
-            self.events = EventLog::new(cfg.record.events_path());
+        if cfg.record.dir != old.record.dir {
+            self.writer = RecordWriter::new(cfg.record.records_dir());
+            self.events = EventLog::new(cfg.record.events_dir());
         }
         self.configure_writers();
         self.det.set_voltage_delta(cfg.record.voltage_delta_v);
@@ -96,7 +96,7 @@ impl State {
     pub(super) fn record_set(&mut self, m: serde_json::Map<String, Value>) -> Reply {
         let mut new = self.w.cfg.clone();
         for (k, v) in m {
-            if self.w.cfg.get(&format!("record.{k}")).is_err() {
+            if self.w.cfg.get(&format!("record.{k}")).is_err() && crate::config::removed_key_message(&format!("record.{k}")).is_none() {
                 return Err(ApiError::new("invalid_argument", format!("unknown record setting: {k}")));
             }
             new = new.set(&format!("record.{k}"), v).map_err(Self::config_err)?;
