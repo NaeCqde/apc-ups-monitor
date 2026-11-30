@@ -39,8 +39,8 @@ pub struct RecordConfig {
     pub interval_s: f64,
     /// Period of the cheap status poll used for event detection (ms).
     pub event_poll_ms: u64,
-    /// CSV path (`~` is expanded).
-    pub path: String,
+    /// Folder for `records/` and `events/` (`~` is expanded).
+    pub dir: String,
     /// `input.voltage` change that counts as an event (volts).
     pub voltage_delta_v: f64,
 }
@@ -51,7 +51,7 @@ impl Default for RecordConfig {
             mode: Mode::Both,
             interval_s: 1.0,
             event_poll_ms: 100,
-            path: "~/Library/Logs/apc-ups/records.csv".into(),
+            dir: "~/Library/Logs/apc-ups".into(),
             voltage_delta_v: 2.0,
         }
     }
@@ -69,20 +69,25 @@ impl RecordConfig {
         if !self.voltage_delta_v.is_finite() || self.voltage_delta_v <= 0.0 {
             return Err("voltage_delta_v must be > 0".into());
         }
-        if self.path.trim().is_empty() {
-            return Err("path must not be empty".into());
+        if self.dir.trim().is_empty() {
+            return Err("dir must not be empty".into());
         }
         Ok(())
     }
 
-    /// `path` with `~` expanded.
-    pub fn records_path(&self) -> PathBuf {
-        expand_tilde(&self.path)
+    /// `dir` with `~` expanded.
+    pub fn log_dir(&self) -> PathBuf {
+        expand_tilde(&self.dir)
     }
 
-    /// `events.csv` next to the records file.
-    pub fn events_path(&self) -> PathBuf {
-        self.records_path().with_file_name("events.csv")
+    /// Folder of the dated record files.
+    pub fn records_dir(&self) -> PathBuf {
+        self.log_dir().join("records")
+    }
+
+    /// Folder of the dated event files.
+    pub fn events_dir(&self) -> PathBuf {
+        self.log_dir().join("events")
     }
 }
 
@@ -91,11 +96,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn events_path_next_to_records() {
-        let r = RecordConfig {
-            path: "/tmp/x/records.csv".into(),
-            ..RecordConfig::default()
-        };
-        assert_eq!(r.events_path(), PathBuf::from("/tmp/x/events.csv"));
+    fn folders_under_dir() {
+        let r = RecordConfig { dir: "/tmp/x".into(), ..RecordConfig::default() };
+        assert_eq!(r.records_dir(), PathBuf::from("/tmp/x/records"));
+        assert_eq!(r.events_dir(), PathBuf::from("/tmp/x/events"));
+        assert!(RecordConfig { dir: " ".into(), ..RecordConfig::default() }.validate().is_err());
     }
 }

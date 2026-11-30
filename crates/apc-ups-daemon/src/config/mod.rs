@@ -6,7 +6,7 @@ mod persist;
 mod record_cfg;
 
 pub use daemon_cfg::{DaemonConfig, LogLevel};
-pub use keys::{restart_keys, Change, KeySpec, KEYS};
+pub use keys::{removed_key_message, restart_keys, Change, KeySpec, KEYS};
 pub use persist::{default_config_path, expand_tilde};
 pub use record_cfg::{Mode, RecordConfig};
 
@@ -26,7 +26,9 @@ pub struct Config {
 impl Config {
     /// Parse TOML text; missing keys get defaults.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let c: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut v: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
+        migrate_legacy_keys(&mut v);
+        let c: Config = v.try_into().map_err(|e: toml::de::Error| e.to_string())?;
         c.validate()?;
         Ok(c)
     }
@@ -39,6 +41,26 @@ impl Config {
 
     fn json(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+/// Drop removed keys (`record.path`, `daemon.rotate_max_mb`, `daemon.rotate_daily`) with one warning;
+/// an old `record.path` gives `record.dir` its parent folder when `record.dir` is absent.
+fn migrate_legacy_keys(v: &mut toml::Value) {
+    let mut found = Vec::new();
+    for (section, key) in [("record", "path"), ("daemon", "rotate_max_mb"), ("daemon", "rotate_daily")] {
+        let Some(t) = v.get_mut(section).and_then(|s| s.as_table_mut()) else { continue };
+        let Some(old) = t.remove(key) else { continue };
+        found.push(format!("{section}.{key}"));
+        let parent = old.as_str().and_then(|p| std::path::Path::new(p).parent()).map(|p| p.to_string_lossy().into_owned());
+        if let (("record", "path"), Some(parent), false) = ((section, key), parent, t.contains_key("dir")) {
+            if !parent.is_empty() {
+                t.insert("dir".into(), toml::Value::String(parent));
+            }
+        }
+    }
+    if !found.is_empty() {
+        crate::log_warn(&format!("config: ignoring removed key(s) {} (files now rotate daily in record.dir; see README)", found.join(", ")));
     }
 }
 
@@ -74,8 +96,17 @@ mod tests {
         assert!(!c.daemon.fsync);
         assert_eq!(c.daemon.log_level, LogLevel::Debug);
         assert_eq!(c.daemon.reconnect_s, 2.0);
-        assert_eq!(c.daemon.rotate_max_bytes(), 50 * 1024 * 1024);
         assert!(Config::parse("[daemon]\nreconnect_s = 0.0").is_err());
         assert!(Config::parse("[daemon]\nlog_level = \"loud\"").is_err());
+    }
+
+    #[test]
+    fn removed_keys_load_and_path_maps_to_dir() {
+        let c = Config::parse("[record]\npath = \"/tmp/old/records.csv\"\n[daemon]\nrotate_max_mb = 5\nrotate_daily = false\n").unwrap();
+        assert_eq!(c.record.dir, "/tmp/old");
+        assert_eq!(c.daemon, DaemonConfig::default());
+        let c = Config::parse("[record]\npath = \"/tmp/old/records.csv\"\ndir = \"/new\"\n").unwrap();
+        assert_eq!(c.record.dir, "/new");
+        assert_eq!(Config::parse("[record]\npath = 5\n").unwrap().record.dir, RecordConfig::default().dir);
     }
 }

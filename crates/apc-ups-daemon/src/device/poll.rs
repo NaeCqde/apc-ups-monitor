@@ -27,9 +27,9 @@ impl State {
         }
     }
 
-    pub(super) fn write_event_log(&self, ev: &Event) {
+    pub(super) fn write_event_log(&mut self, ev: &Event) {
         if let Err(e) = self.events.append(Local::now(), &ev.name, &ev.old, &ev.new) {
-            log_warn(&format!("events.csv write failed: {e}"));
+            log_warn(&format!("event log write failed: {e}"));
         }
     }
 

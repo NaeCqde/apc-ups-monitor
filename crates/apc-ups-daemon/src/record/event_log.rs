@@ -1,48 +1,37 @@
-//! The event log (`events.csv`).
+//! The event log (`<dir>/events/events-YYYY-MM-DD.csv`).
 
 use super::csv::{csv_escape, iso};
+use super::daily::DailyFile;
 use chrono::{DateTime, Local};
-use std::fs::OpenOptions;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::PathBuf;
 
-/// Appends `ts,field,old,new`.
+const HEADER: &str = "ts,field,old,new";
+
+/// Appends `ts,field,old,new` to the file of the row's date.
 pub struct EventLog {
-    path: PathBuf,
-    fsync: bool,
+    file: DailyFile,
 }
 
 impl EventLog {
-    /// Log at `path`.
-    pub fn new(path: PathBuf) -> Self {
-        Self { path, fsync: true }
+    /// Log in the folder `dir` (the `events` folder itself).
+    pub fn new(dir: PathBuf) -> Self {
+        Self { file: DailyFile::new(dir, "events") }
     }
 
     /// `fsync` after every line.
     pub fn set_fsync(&mut self, fsync: bool) {
-        self.fsync = fsync;
+        self.file.set_fsync(fsync);
     }
 
-    /// File path.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// File events go to now (or the newest one).
+    pub fn path(&self) -> PathBuf {
+        self.file.path()
     }
 
     /// Append one event.
-    pub fn append(&self, now: DateTime<Local>, field: &str, old: &str, new: &str) -> io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let fresh = std::fs::metadata(&self.path).map(|m| m.len() == 0).unwrap_or(true);
-        let mut f = OpenOptions::new().create(true).append(true).open(&self.path)?;
-        if fresh {
-            writeln!(f, "ts,field,old,new")?;
-        }
-        writeln!(f, "{},{},{},{}", csv_escape(&iso(now)), csv_escape(field), csv_escape(old), csv_escape(new))?;
-        f.flush()?;
-        if self.fsync {
-            f.sync_data()?;
-        }
-        Ok(())
+    pub fn append(&mut self, now: DateTime<Local>, field: &str, old: &str, new: &str) -> io::Result<()> {
+        let line = [iso(now).as_str(), field, old, new].map(csv_escape).join(",");
+        self.file.append(now, HEADER, &line)
     }
 }
