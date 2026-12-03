@@ -11,7 +11,7 @@ use crate::{log, log_debug, log_warn};
 use crate::protocol::{ApiError, Command};
 use crate::record::{self, RecordSink, WriterConfig};
 use apc_ups::{BeeperMode, Error, Snapshot, TestKind, Ups};
-use chrono::Local;
+use chrono::{DateTime, Local};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -102,6 +102,10 @@ struct State {
     next_poll: Instant,
     next_retry: Instant,
     first_connect: bool,
+    /// When the last successful reading happened (to say how long the device went quiet).
+    last_ok: Option<Instant>,
+    /// When the device was last lost (to measure the outage on reconnect).
+    lost_at: Option<Instant>,
 }
 
 /// `APC_UPS_SLOW_MS`: log loop lateness/slow waits (diagnostics only).
@@ -130,6 +134,8 @@ pub fn run(w: Worker, stop: Arc<AtomicBool>) {
         next_poll: now,
         next_retry: now,
         first_connect: true,
+        last_ok: None,
+        lost_at: None,
         w,
     };
     s.configure_writers();
@@ -178,7 +184,10 @@ impl State {
         let mut due = self.next_interval.min(self.next_poll).saturating_duration_since(now).as_millis() as u64;
         due = due.clamp(1, SLICE_MS);
         let mut force_poll = false;
+        let mut changed_at: Option<DateTime<Local>> = None;
         let t_read = Instant::now();
+        // Wall clock before the read: the state we are about to read cannot be newer than this.
+        let read_at = Local::now();
         let read = self.ups.as_mut().map(|u| u.read_input(due as i32));
         let read_ms = t_read.elapsed().as_millis().saturating_sub(u128::from(due));
         if slow_limit().is_some_and(|l| read_ms >= l) {
@@ -191,6 +200,10 @@ impl State {
                     let changed = self.last_input.get(&id).is_some_and(|old| *old != bytes);
                     self.last_input.insert(id, bytes);
                     force_poll = changed;
+                    if changed {
+                        // Best evidence of when the change happened: the report just arrived.
+                        changed_at = Some(Local::now());
+                    }
                 }
             }
             Some(Err(_)) => std::thread::sleep(Duration::from_millis(SLICE_MS)),
@@ -199,14 +212,16 @@ impl State {
         let now = Instant::now();
         if want_events && (force_poll || now >= self.next_poll) {
             self.next_poll = now + poll_every;
-            self.poll_events();
+            // Stamp the row with when the change was seen, not with when the (slower) full
+            // snapshot finished: a busy disk then moves the row's time by nothing.
+            self.poll_events(changed_at.unwrap_or(read_at));
         }
         let now = Instant::now();
         if self.ups.is_some() && now >= self.next_interval {
             self.next_interval = now + Duration::from_secs_f64(self.rc().interval_s);
             let want_snaps = self.has_snapshot_subscribers();
             if self.rc().mode.records_interval() || want_snaps {
-                self.interval_snapshot();
+                self.interval_snapshot(Local::now());
             }
         }
     }

@@ -5,7 +5,7 @@ use apc_ups::{Error, Transport, Ups};
 use apc_upsd::server::{Daemon, Options};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,10 @@ type Reports = Arc<Mutex<HashMap<u8, Vec<u8>>>>;
 struct Hw {
     reports: Reports,
     unplugged: Arc<AtomicBool>,
+    /// Milliseconds added to every feature read while `slow_reads` is above zero.
+    read_delay_ms: Arc<AtomicU64>,
+    /// How many further reads stay slow (lets a test slow one snapshot, not the whole run).
+    slow_reads: Arc<AtomicU64>,
 }
 
 struct Mock(Hw);
@@ -39,6 +43,14 @@ impl Transport for Mock {
         if self.0.unplugged.load(Ordering::Relaxed) {
             return Err(Error::Hid("unplugged".into()));
         }
+        let left = self.0.slow_reads.load(Ordering::Relaxed);
+        if left > 0 {
+            self.0.slow_reads.store(left - 1, Ordering::Relaxed);
+            let ms = self.0.read_delay_ms.load(Ordering::Relaxed);
+            if ms > 0 {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        }
         self.0.reports.lock().unwrap().get(&id).cloned().ok_or_else(|| Error::Hid("no such report".into()))
     }
     fn send_feature_report(&self, data: &[u8]) -> apc_ups::Result<()> {
@@ -56,12 +68,24 @@ fn hw() -> Hw {
         let (id, b) = l[5..].split_once(':').unwrap();
         m.insert(u8::from_str_radix(id, 16).unwrap(), hex(b));
     }
-    Hw { reports: Arc::new(Mutex::new(m)), unplugged: Arc::new(AtomicBool::new(false)) }
+    Hw {
+        reports: Arc::new(Mutex::new(m)),
+        unplugged: Arc::new(AtomicBool::new(false)),
+        read_delay_ms: Arc::new(AtomicU64::new(0)),
+        slow_reads: Arc::new(AtomicU64::new(0)),
+    }
 }
 
 /// Set a named field in the mock's report memory.
+/// Reads made here are never slowed, so a test can arm a slow device before poking.
 fn poke(hw: &Hw, name: &str, raw: i64) {
-    let ups = Ups::with_transport(Box::new(Mock(hw.clone()))).unwrap();
+    let fast = Hw {
+        reports: hw.reports.clone(),
+        unplugged: hw.unplugged.clone(),
+        read_delay_ms: Arc::new(AtomicU64::new(0)),
+        slow_reads: Arc::new(AtomicU64::new(0)),
+    };
+    let ups = Ups::with_transport(Box::new(Mock(fast))).unwrap();
     let f = ups.fields().iter().find(|n| n.name == name).unwrap().field.clone();
     let mut r = hw.reports.lock().unwrap();
     let buf = r.get_mut(&f.report_id).unwrap();
@@ -167,6 +191,13 @@ async fn daemon_end_to_end() {
     // unplug / replug
     hw.unplugged.store(true, Ordering::Relaxed);
     wait_for("disconnect", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(false)));
+    // the moment of the loss is stamped as the last snapshot under event:device_disconnected
+    wait_for("disconnect row", || rows(&rec).iter().any(|r| r[1] == "event:device_disconnected").then_some(()));
+    let all_rows = rows(&rec);
+    let disc = all_rows.iter().find(|r| r[1] == "event:device_disconnected").unwrap();
+    assert_eq!(disc.len(), all_rows[0].len(), "the disconnect row has every column");
+    assert!(all_rows.iter().all(|r| r.len() == disc.len()), "every row keeps the one format");
+    assert!(!all_rows.iter().any(|r| r[1] == "lost"), "no second trigger for the same state");
     let e = c.call("snapshot", Value::Null).unwrap_err();
     assert!(matches!(&e, Error::Remote { code, .. } if code == "no_device"), "{e:?}");
     hw.unplugged.store(false, Ordering::Relaxed);
@@ -187,6 +218,7 @@ struct Rig {
     daemon: Daemon,
     cfg: std::path::PathBuf,
     rec: std::path::PathBuf,
+    hw: Hw,
     c: Client,
 }
 
@@ -197,10 +229,11 @@ async fn rig(extra: &str) -> Rig {
     let rec = dir.path().join("logs/records");
     std::fs::write(&cfg, format!("[record]\nmode = \"off\"\ninterval_s = 0.1\nevent_poll_ms = 20\ndir = \"{}\"\n{extra}", dir.path().join("logs").display())).unwrap();
     let hw = hw();
-    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg.clone(), factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))), writer_capacity: 0 }).await.unwrap();
+    let h2 = hw.clone();
+    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg.clone(), factory: Box::new(move || Ups::with_transport(Box::new(Mock(h2.clone())))), writer_capacity: 0 }).await.unwrap();
     let mut c = Client::connect(&sock).unwrap();
     wait_for("device", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(true)));
-    Rig { dir, daemon, cfg, rec, c }
+    Rig { dir, daemon, cfg, rec, hw, c }
 }
 
 fn remote_code(e: &Error) -> &str {
@@ -375,4 +408,24 @@ async fn buffered_rows_survive_and_stop_flushes() {
     // stop flushed the buffered rows, including the daemon_stop row
     assert_eq!(rs.last().unwrap()[1], "event:daemon_stop");
     assert!(rows(&logs.join("events")).iter().any(|r| r[1] == "daemon_stop"));
+}
+
+/// A row's time is taken before its read, so a slow device (or a slow disk behind it) cannot
+/// shift it. Without that rule the stamp lands after the whole snapshot read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn event_time_is_stamped_before_a_slow_read() {
+    let mut r = rig("").await;
+    r.c.call("config_set", json!({"key": "record.mode", "value": "event"})).unwrap();
+    // one snapshot reads ~90 features; 10 ms each makes it ~0.9 s
+    r.hw.read_delay_ms.store(10, Ordering::Relaxed);
+    r.hw.slow_reads.store(400, Ordering::Relaxed);
+    let t0 = chrono::Local::now();
+    poke(&r.hw, "status.ac_present", 0);
+    wait_for("event row", || rows(&r.rec).iter().any(|x| x[1] == "event:status.ac_present").then_some(()));
+    r.hw.slow_reads.store(0, Ordering::Relaxed);
+    let row = rows(&r.rec).into_iter().find(|x| x[1] == "event:status.ac_present").unwrap();
+    let ts = chrono::DateTime::parse_from_rfc3339(&row[0]).unwrap().with_timezone(&chrono::Local);
+    let lag = (ts - t0).num_milliseconds();
+    assert!(lag < 400, "row stamped {lag} ms after the change: the slow read moved the time");
+    assert!(lag > -400, "row stamped {lag} ms before the change");
 }
