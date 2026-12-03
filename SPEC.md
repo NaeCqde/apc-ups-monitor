@@ -1,4 +1,4 @@
-# apc-ups: Rust library + CLI to read/control APC USB UPS (HID Power Device class)
+# apc-ups-monitor: Rust library + CLI to read/control APC USB UPS (HID Power Device class)
 
 Target device (on this Mac): VID 0x051D PID 0x0002 "APC RS 1200S" (BR1200S). `device-dump.txt` has the real
 report descriptor (hex) and every readable FEATURE report (id: bytes). A working probe is in ../hiddump/src/main.rs
@@ -6,7 +6,7 @@ report descriptor (hex) and every readable FEATURE report (id: bytes). A working
 
 ## Layout (cargo workspace in this dir)
 - crates/apc-ups-core : lib, crate-type = ["rlib","cdylib","staticlib"]. No CLI code.
-- crates/apc-ups-cli  : binary `apc-ups` (clap). Subcommands: `list`, `status` (human + `--json`), `dump` (all fields raw+decoded),
+- crates/apc-ups-cli  : binary `apc-ups-monitor` (clap). Subcommands: `list`, `status` (human + `--json`), `dump` (all fields raw+decoded),
   `watch --interval 1 [--csv file]` (one line per poll, timestamp in local time), `set <field> <value>`, `test <quick|deep>`, `beep <on|off|mute>`.
 - bindings/python/apc_ups.py : ctypes wrapper over the C ABI, with a tiny example. (Other languages bind the same C ABI.)
 - include/apc_ups.h : generated with cbindgen (commit the generated file; add cbindgen.toml).

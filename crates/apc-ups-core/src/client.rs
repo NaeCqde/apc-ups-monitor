@@ -1,4 +1,4 @@
-//! Client for the `apc-upsd` daemon: newline-delimited JSON over a Unix domain socket.
+//! Client for the `apc-ups-monitor-daemon` daemon: newline-delimited JSON over a Unix domain socket.
 
 use crate::error::{Error, Result};
 use serde_json::{json, Value};
@@ -6,13 +6,13 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-/// Socket path: `$APC_UPS_SOCKET` or `~/Library/Application Support/apc-ups/apc-upsd.sock`.
+/// Socket path: `$APC_UPS_SOCKET` or `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock`.
 pub fn default_socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("APC_UPS_SOCKET").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-    home.join("Library/Application Support/apc-ups/apc-upsd.sock")
+    home.join("Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock")
 }
 
 /// A connection to the daemon. One request at a time.

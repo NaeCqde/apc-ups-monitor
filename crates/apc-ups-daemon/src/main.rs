@@ -1,4 +1,4 @@
-//! `apc-upsd` binary.
+//! `apc-ups-monitor-daemon` binary.
 
 use apc_ups::Ups;
 use apc_upsd::config::{default_config_path, expand_tilde, Config};
@@ -10,9 +10,9 @@ use std::process::ExitCode;
 use tokio::signal::unix::{signal, SignalKind};
 
 #[derive(Parser)]
-#[command(name = "apc-upsd", version, about = "Daemon that owns the APC USB UPS, serves a local socket and records state")]
+#[command(name = "apc-ups-monitor-daemon", version, about = "Daemon that owns the APC USB UPS, serves a local socket and records state")]
 struct Args {
-    /// Socket path (default: $APC_UPS_SOCKET or ~/Library/Application Support/apc-ups/apc-upsd.sock)
+    /// Socket path (default: $APC_UPS_SOCKET or ~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock)
     #[arg(long)]
     socket: Option<PathBuf>,
     /// Config file (default: $APC_UPS_CONFIG or ~/Library/Application Support/apc-ups/config.toml)
@@ -45,7 +45,7 @@ async fn main() -> ExitCode {
     let daemon = match Daemon::start(opts).await {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("apc-upsd: {e}");
+            eprintln!("apc-ups-monitor-daemon: {e}");
             return ExitCode::from(1);
         }
     };

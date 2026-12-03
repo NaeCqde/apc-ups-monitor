@@ -1,4 +1,4 @@
-//! `apc-upsd`: owns the UPS HID device on one thread, serves a Unix socket, records state.
+//! `apc-ups-monitor-daemon`: owns the UPS HID device on one thread, serves a Unix socket, records state.
 #![deny(unsafe_code)]
 
 pub mod config;

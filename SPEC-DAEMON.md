@@ -1,9 +1,9 @@
-# Daemon mode for apc-ups (read SPEC.md and README.md first; the core lib and CLI already exist and work)
+# Daemon mode for apc-ups-monitor (read SPEC.md and README.md first; the core lib and CLI already exist and work)
 
-Goal: a resident daemon `apc-upsd` owns the USB HID device (macOS opens it exclusively, so only one process can).
+Goal: a resident daemon `apc-ups-monitor-daemon` owns the USB HID device (macOS opens it exclusively, so only one process can).
 Everything else (CLI, Python/other-language bindings) talks to the daemon over a local socket.
 
-## 1. New crate crates/apc-ups-daemon (binary `apc-upsd`), add to workspace
+## 1. New crate crates/apc-ups-daemon (binary `apc-ups-monitor-daemon`), add to workspace
 - tokio is allowed; or std threads. HID reads are blocking (hidapi `read_timeout`), so run the device on ONE dedicated thread
   that owns `Ups`; other threads talk to it through channels.
 - Reconnect automatically when the UPS is unplugged / re-plugged (retry every 2 s, log it, keep serving the socket;
@@ -11,7 +11,7 @@ Everything else (CLI, Python/other-language bindings) talks to the daemon over a
 - SIGTERM/SIGINT: flush the log, remove the socket, exit 0.
 
 ## 2. IPC protocol (Unix domain socket, newline-delimited JSON, one request -> one response, except `subscribe`)
-Socket path: `$APC_UPS_SOCKET` or default `~/Library/Application Support/apc-ups/apc-upsd.sock`, dir mode 0700, socket 0600.
+Socket path: `$APC_UPS_SOCKET` or default `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock`, dir mode 0700, socket 0600.
 Requests `{"id":1,"cmd":"...", ...}`, responses `{"id":1,"ok":true,"result":...}` or `{"id":1,"ok":false,"error":{"code","message"}}`.
 - `ping` -> {version, uptime_s, device_connected}
 - `snapshot` -> same JSON shape as `apc_ups_snapshot_json` today (fields array)
@@ -52,18 +52,18 @@ voltage_delta_v = 2    # input.voltage change that counts as an event
 ## 4. CLI changes (crates/apc-ups-cli)
 - `status`, `dump`, `set`, `test`, `beep`, `watch` now go through the daemon by default. `watch` becomes a live view using `subscribe`/polling `snapshot`
   (no exclusive device access any more). `--direct` flag keeps the old direct-HID behaviour for when the daemon is not running.
-  If the daemon is not reachable and `--direct` not given: print a clear error telling to run `apc-ups daemon install` or use --direct.
-- New: `apc-ups record get|set --mode interval|event|both|off [--interval 1.0] [--path ...]`
-- New: `apc-ups daemon install|uninstall|start|stop|status|logs` (macOS launchd, see §5). `status` shows launchctl state + ping result.
-- New: `apc-ups events [--follow]` prints events from the daemon.
+  If the daemon is not reachable and `--direct` not given: print a clear error telling to run `apc-ups-monitor daemon install` or use --direct.
+- New: `apc-ups-monitor record get|set --mode interval|event|both|off [--interval 1.0] [--path ...]`
+- New: `apc-ups-monitor daemon install|uninstall|start|stop|status|logs` (macOS launchd, see §5). `status` shows launchctl state + ping result.
+- New: `apc-ups-monitor events [--follow]` prints events from the daemon.
 
 ## 5. launchd auto start (macOS LaunchAgent, user domain)
-- `daemon install`: copy the signed `apc-upsd` binary to `~/.local/bin/apc-upsd`, write `~/Library/LaunchAgents/quest.nae.apc-upsd.plist`
-  (Label quest.nae.apc-upsd, ProgramArguments [binary], RunAtLoad true, KeepAlive true, ThrottleInterval 5,
-  StandardOutPath/StandardErrorPath ~/Library/Logs/apc-ups/apc-upsd.log, ProcessType Background), then `launchctl bootstrap gui/$(id -u) <plist>`
+- `daemon install`: copy the signed `apc-ups-monitor-daemon` binary to `~/.local/bin/apc-ups-monitor-daemon`, write `~/Library/LaunchAgents/quest.nae.apc-ups-monitor-daemon.plist`
+  (Label quest.nae.apc-ups-monitor-daemon, ProgramArguments [binary], RunAtLoad true, KeepAlive true, ThrottleInterval 5,
+  StandardOutPath/StandardErrorPath ~/Library/Logs/apc-ups/apc-ups-monitor-daemon.log, ProcessType Background), then `launchctl bootstrap gui/$(id -u) <plist>`
   (use `bootout` first if already loaded). `uninstall` does bootout and removes the plist (keep logs and config).
 - Do the signing in install via an optional step ONLY if `codesign` identity "gh-updater local signing" exists:
-  `codesign --force --sign "gh-updater local signing" --identifier quest.nae.apc-upsd ~/.local/bin/apc-upsd`. Never ad-hoc.
+  `codesign --force --sign "gh-updater local signing" --identifier quest.nae.apc-ups-monitor-daemon ~/.local/bin/apc-ups-monitor-daemon`. Never ad-hoc.
 - Do not run `daemon install` yourself at the end; the maintainer will run it. But write and unit-test the plist generator (string output).
 
 ## 6. Core/FFI
@@ -76,8 +76,8 @@ voltage_delta_v = 2    # input.voltage change that counts as an event
   event diff logic with synthetic snapshots, plist generation), `cargo clippy --all-targets -- -D warnings` clean.
 - Integration test: a mock device behind the same device-thread trait (a mock `Transport` already exists in core — reuse it) so the daemon can be
   tested without hardware: start daemon with the mock on a temp socket, call snapshot/set/record_set, flip a status flag in the mock, assert an event row.
-- Manual test on the real UPS (read-only): run `apc-upsd` in the foreground with APC_UPS_SOCKET in /tmp and a temp config, check `apc-ups status`, `record set --mode event`, etc.
-  NEVER run set / test / beep on the real device. IMPORTANT: a `apc-ups watch` process (old binary) currently holds the UPS exclusively; before the manual test run
-  `pkill -f "apc-ups watch"`; when finished do NOT restart it.
+- Manual test on the real UPS (read-only): run `apc-ups-monitor-daemon` in the foreground with APC_UPS_SOCKET in /tmp and a temp config, check `apc-ups-monitor status`, `record set --mode event`, etc.
+  NEVER run set / test / beep on the real device. IMPORTANT: a `apc-ups-monitor watch` process (old binary) currently holds the UPS exclusively; before the manual test run
+  `pkill -f "apc-ups-monitor watch"`; when finished do NOT restart it.
 - README: new "Daemon" section (architecture, protocol, record modes, launchd, finding about input reports).
 - Commit your work to git in small commits (git is initialised; use -c user.name/user.email flags).

@@ -29,7 +29,7 @@ pub fn test(direct: bool, kind: TestArg, yes: bool) -> Result<(), Error> {
     } else {
         connect()?.call("self_test", json!({"deep": matches!(kind, TestArg::Deep)}))?;
     }
-    println!("self test requested; check `apc-ups status` (last test) later");
+    println!("self test requested; check `apc-ups-monitor status` (last test) later");
     Ok(())
 }
 

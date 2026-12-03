@@ -1,0 +1,259 @@
+name: ci
+
+# Every push and pull request builds both programs for every platform and uploads them. The `latest` release is updated by a
+# push to main (its tag moves to the pushed commit; usually with the files that the pull request run built, see `reuse`); a
+# version tag (`git tag v0.1.0 && git push --tags`), or a run started by hand with a tag name, makes the release of that tag.
+# A pull request does not publish anything. Changes to documentation, the license and editor settings alone do not start it.
+#
+# The daemon talks to its clients over a Unix domain socket, so Windows is not a target (yet): the executables are built for
+# Linux (static musl) and macOS.
+on:
+    push:
+        branches: ["**"]
+        tags:
+            - "v*"
+        paths-ignore:
+            - "**.md"
+            - "LICENSE*"
+            - "docs/**"
+            - ".gitignore"
+            - ".gitattributes"
+            - ".prettierrc*"
+            - ".editorconfig"
+            - ".vscode/**"
+            - ".github/dependabot.yml"
+            - ".github/workflows/security.yml"
+            - "**/.DS_Store"
+    pull_request:
+        paths-ignore:
+            - "**.md"
+            - "LICENSE*"
+            - "docs/**"
+            - ".gitignore"
+            - ".gitattributes"
+            - ".prettierrc*"
+            - ".editorconfig"
+            - ".vscode/**"
+            - ".github/dependabot.yml"
+            - ".github/workflows/security.yml"
+            - "**/.DS_Store"
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: "Tag of the release to create (made from the selected branch if it does not exist)"
+                required: true
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: true
+
+env:
+    RUST_BACKTRACE: 1
+    # both programs of the workspace, as the executables are called
+    PROGRAMS: apc-ups-monitor apc-ups-monitor-daemon
+
+jobs:
+    # A push to main is, as a rule, the merge of a pull request that has already been built. When the tree of the merged commit is
+    # the very tree that the pull request run built (every platform recorded it in TREE-<platform>), that run's files are used and
+    # nothing is built again; any other case (main moved on, a direct push, a build missing or expired) builds as usual.
+    reuse:
+        name: Reuse the pull request build
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: read
+            actions: read
+            pull-requests: read
+        outputs:
+            reuse: ${{ steps.find.outputs.reuse }}
+        steps:
+            - uses: actions/checkout@v4
+              if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+              with:
+                  persist-credentials: false
+            - name: Find the build of the pull request
+              id: find
+              if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].head.sha // empty')
+                  [ -n "$head" ] || { echo "no pull request: build"; exit 0; }
+                  run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event pull_request --commit "$head" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+                  [ -n "$run" ] || { echo "no successful run of the pull request: build"; exit 0; }
+                  # only a run of a branch of this repository: the files of a fork's run are built by code that nobody here has trusted
+                  [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.head_repository.full_name')" = "$GITHUB_REPOSITORY" ] || { echo "the pull request run is from a fork: build"; exit 0; }
+                  mkdir dl reuse
+                  gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'apc-ups-monitor-*' --dir dl || { echo "download failed: build"; exit 0; }
+                  mine=$(git rev-parse 'HEAD^{tree}')
+                  n=0
+                  for f in dl/*/TREE-*; do
+                    [ -f "$f" ] && [ "$(cat "$f")" = "$mine" ] || { echo "the tree differs from the pull request build: build"; exit 0; }
+                    n=$((n + 1))
+                  done
+                  # one per platform of the matrix below
+                  [ "$n" -eq 3 ] || { echo "$n platforms only: build"; exit 0; }
+                  mv dl/apc-ups-monitor-*/* reuse/
+                  echo "reuse run $run (tree $mine)"
+                  echo "reuse=true" >> "$GITHUB_OUTPUT"
+            - uses: actions/upload-artifact@v4
+              if: steps.find.outputs.reuse == 'true'
+              with:
+                  name: apc-ups-monitor-reused
+                  path: reuse/*
+                  if-no-files-found: error
+                  retention-days: 1
+
+    test:
+        name: Test - ${{ matrix.os }}
+        needs: [reuse]
+        if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}
+        strategy:
+            fail-fast: false
+            matrix:
+                # the tests use a mock device, so no UPS has to be attached
+                os: [macos-latest, ubuntu-latest]
+        runs-on: ${{ matrix.os }}
+        steps:
+            - uses: actions/checkout@v4
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+            # hidapi's Linux backend is compiled from C and finds the device through udev
+            - name: Install udev
+              if: runner.os == 'Linux'
+              run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+            - name: Test
+              run: cargo test --locked
+            - name: Build
+              run: cargo build --locked --release
+
+    # One build and archive per platform, after the tests passed.
+    package:
+        name: Build - ${{ matrix.platform.os-name }}
+        needs: [reuse, test]
+        if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' && needs.test.result == 'success' }}
+        strategy:
+            fail-fast: false
+            matrix:
+                # https://github.com/actions/runner-images
+                # `target` is set for a build that is not for the machine it runs on (musl: a static executable with no glibc).
+                # Empty means the runner's own target.
+                platform:
+                    - os-name: Linux-x86_64-musl
+                      runs-on: ubuntu-24.04
+                      target: x86_64-unknown-linux-musl
+                    - os-name: Linux-aarch64-musl
+                      runs-on: ubuntu-24.04-arm
+                      target: aarch64-unknown-linux-musl
+                    - os-name: macOS-aarch64
+                      runs-on: macos-latest
+                      target: ""
+        runs-on: ${{ matrix.platform.runs-on }}
+        env:
+            BUILD_DIR: target/${{ matrix.platform.target && format('{0}/', matrix.platform.target) }}release
+        steps:
+            - uses: actions/checkout@v4
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: ${{ matrix.platform.target }}
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: ${{ matrix.platform.os-name }}
+            # The only C code in the programs is hidapi. On Linux its hidraw backend links libudev, and `musl-gcc` from
+            # this package compiles it for the musl target.
+            - name: Install musl tools and udev
+              if: runner.os == 'Linux'
+              run: sudo apt-get update && sudo apt-get install -y musl-tools libudev-dev pkg-config
+            - name: Build
+              shell: bash
+              env:
+                  CC_x86_64_unknown_linux_musl: musl-gcc
+                  CC_aarch64_unknown_linux_musl: musl-gcc
+              run: |
+                  if [[ "${{ matrix.platform.target }}" == *linux-musl ]]; then export RUSTFLAGS="-Ctarget-feature=+crt-static"; fi
+                  cargo build --locked --release ${{ matrix.platform.target && format('--target {0}', matrix.platform.target) }}
+
+            # Run what was built: the help of both programs needs no device.
+            - name: Smoke test
+              shell: bash
+              run: |
+                  for p in $PROGRAMS; do "$BUILD_DIR/$p" --version; done
+
+            # One file per program and platform, uploaded as it is (no archive): <program>-<platform>, and its SHA-256 next to it.
+            # The license and the changes are added once, by the release job.
+            - name: Package
+              shell: bash
+              run: |
+                  mkdir out
+                  git rev-parse 'HEAD^{tree}' > "out/TREE-${{ matrix.platform.os-name }}"
+                  for p in $PROGRAMS; do
+                    asset="$p-${{ matrix.platform.os-name }}"
+                    cp "$BUILD_DIR/$p" "out/$asset"
+                    (cd out && { sha256sum "$asset" 2>/dev/null || shasum -a 256 "$asset"; } > "$asset.sha256")
+                  done
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: apc-ups-monitor-${{ matrix.platform.os-name }}
+                  path: out/*
+                  if-no-files-found: error
+                  retention-days: 1
+
+    release:
+        name: Release
+        needs: [reuse, package]
+        if: ${{ !cancelled() && (needs.reuse.outputs.reuse == 'true' || needs.package.result == 'success') }}
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/download-artifact@v4
+              with:
+                  path: dist
+                  pattern: apc-ups-monitor-*
+                  merge-multiple: true
+            - name: List the files
+              run: ls -l dist
+            # Nothing is released until the commit is in the default branch (main): a version tag or a run started by hand on any other
+            # commit stops here.
+            - name: The commit must be in main
+              if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  status=$(gh api "repos/${{ github.repository }}/compare/main...${{ github.sha }}" --jq .status)
+                  case "$status" in identical|behind) ;; *) echo "::error::commit ${{ github.sha }} is not in main ($status): not released"; exit 1 ;; esac
+            - name: Move the latest tag
+              if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh api -X PATCH "repos/${{ github.repository }}/git/refs/tags/latest" -f sha="${{ github.sha }}" -F force=true \
+                    || gh api -X POST "repos/${{ github.repository }}/git/refs" -f ref="refs/tags/latest" -f sha="${{ github.sha }}"
+            # The rolling release is made again by every push (the tag was moved just above): its date is the date of the push, and only the
+            # files of this run are in it.
+            - name: Remove the old rolling release
+              if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: gh release delete latest --repo "${{ github.repository }}" --yes || true
+            # Next to the executables, once: the license and the changes.
+            - name: Add the license and the changes
+              run: |
+                  rm -f dist/TREE-*
+                  cp "LICENSE" "dist/LICENSE"
+                  cp "Changes.md" "dist/Changes.md"
+            - name: Make the release
+              if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && inputs.tag != '') }}
+              uses: softprops/action-gh-release@v2
+              with:
+                  tag_name: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'latest' }}
+                  target_commitish: ${{ github.sha }}
+                  prerelease: false
+                  # the rolling `latest` is shown as the latest release; a version tag keeps GitHub's own rule (by date)
+                  make_latest: ${{ (inputs.tag || startsWith(github.ref, 'refs/tags/v')) && 'legacy' || 'true' }}
+                  files: dist/*
+                  generate_release_notes: ${{ inputs.tag != '' || startsWith(github.ref, 'refs/tags/v') }}
+                  fail_on_unmatched_files: true

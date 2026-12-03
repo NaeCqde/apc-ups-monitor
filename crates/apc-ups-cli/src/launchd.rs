@@ -1,7 +1,7 @@
 //! LaunchAgent plist generation.
 
 /// launchd label.
-pub const LABEL: &str = "quest.nae.apc-upsd";
+pub const LABEL: &str = "quest.nae.apc-ups-monitor-daemon";
 
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -50,16 +50,16 @@ mod tests {
 
     #[test]
     fn plist_has_required_keys() {
-        let p = plist("/Users/x/.local/bin/apc-upsd", "/Users/x/Library/Logs/apc-ups/apc-upsd.log");
+        let p = plist("/Users/x/.local/bin/apc-ups-monitor-daemon", "/Users/x/Library/Logs/apc-ups/apc-ups-monitor-daemon.log");
         for needle in [
-            "<string>quest.nae.apc-upsd</string>",
+            "<string>quest.nae.apc-ups-monitor-daemon</string>",
             "<key>RunAtLoad</key>\n\t<true/>",
             "<key>KeepAlive</key>\n\t<true/>",
             "<key>ThrottleInterval</key>\n\t<integer>5</integer>",
-            "<key>StandardOutPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-upsd.log</string>",
-            "<key>StandardErrorPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-upsd.log</string>",
+            "<key>StandardOutPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-ups-monitor-daemon.log</string>",
+            "<key>StandardErrorPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-ups-monitor-daemon.log</string>",
             "<key>ProcessType</key>\n\t<string>Interactive</string>",
-            "<array>\n\t\t<string>/Users/x/.local/bin/apc-upsd</string>\n\t</array>",
+            "<array>\n\t\t<string>/Users/x/.local/bin/apc-ups-monitor-daemon</string>\n\t</array>",
         ] {
             assert!(p.contains(needle), "missing {needle:?} in\n{p}");
         }
@@ -110,13 +110,13 @@ mod wait_tests {
 
     #[test]
     fn parses_pid() {
-        let t = "gui/501/quest.nae.apc-upsd = {\n\tactive count = 1\n\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n}";
+        let t = "gui/501/quest.nae.apc-ups-monitor-daemon = {\n\tactive count = 1\n\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n}";
         assert_eq!(parse_pid(t), Some(4242));
     }
 
     #[test]
     fn no_pid_when_loaded_but_not_running() {
-        let t = "gui/501/quest.nae.apc-upsd = {\n\tstate = waiting\n\tlast exit code = 0\n\truns = 3\n}";
+        let t = "gui/501/quest.nae.apc-ups-monitor-daemon = {\n\tstate = waiting\n\tlast exit code = 0\n\truns = 3\n}";
         assert_eq!(parse_pid(t), None);
         assert_eq!(parse_pid(""), None);
     }
