@@ -90,7 +90,7 @@ const char *apc_ups_last_error(void);
 void apc_ups_free_string(char *s);
 
 /**
- * Connect to the `apc-upsd` daemon. `socket_path` may be NULL (= `$APC_UPS_SOCKET` or the default path).
+ * Connect to the `apc-ups-monitor-daemon` daemon. `socket_path` may be NULL (= `$APC_UPS_SOCKET` or the default path).
  *
  * # Safety
  * `socket_path` is NULL or a NUL-terminated UTF-8 string; `out` is a valid pointer.

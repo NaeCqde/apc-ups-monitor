@@ -119,11 +119,11 @@ class Ups:
 
 def default_socket_path():
     return os.environ.get("APC_UPS_SOCKET") or os.path.expanduser(
-        "~/Library/Application Support/apc-ups/apc-upsd.sock")
+        "~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock")
 
 
 class Client:
-    """Talks to the apc-upsd daemon over its Unix socket (newline-delimited JSON). Pure Python."""
+    """Talks to the apc-ups-monitor-daemon daemon over its Unix socket (newline-delimited JSON). Pure Python."""
 
     def __init__(self, path=None):
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -131,7 +131,7 @@ class Client:
             self._sock.connect(path or default_socket_path())
         except OSError as e:
             self._sock.close()
-            raise ApcError(-12, f"cannot reach apc-upsd: {e}")
+            raise ApcError(-12, f"cannot reach apc-ups-monitor-daemon: {e}")
         self._file = self._sock.makefile("rwb")
         self._id = 0
 
