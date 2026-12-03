@@ -16,7 +16,15 @@ client = []
 
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
-hidapi = "2.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+
+# On Linux the default backend compiles hidapi's C library against libudev, which a static musl build cannot link.
+# `linux-native-basic-udev` talks to hidraw directly and discovers devices through basic-udev (pure Rust), so a Linux
+# build needs no C compiler and no libudev, and the executables link statically.
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6", default-features = false, features = ["linux-native-basic-udev"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+hidapi = "2.6"
