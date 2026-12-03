@@ -53,19 +53,24 @@ macOS lets only one process open the UPS. `apc-upsd` is that process; the CLI an
 
 ```
 apc-ups / python Client / C client ──socket──> apc-upsd (tokio tasks) ──mpsc/oneshot──> device thread (owns Ups) ── USB HID
-                                                     └── <dir>/records/*.csv, <dir>/events/*.csv
+                                                     │                                  │
+                                                     │                            record::sink (memory: channel 8192 + overflow)
+                                                     └── <dir>/records/*.csv, <dir>/events/*.csv <── async writer task (tokio::fs)
 ```
 
-- **Device thread**: one dedicated `std::thread` owns the `Ups` (hidapi is blocking, so no `spawn_blocking` per call). It also owns all pacing that needs the bus
-  (event poll, interval snapshots, reconnect retry every `daemon.reconnect_s`) and the record/event file writes (small, fsynced, done on this thread so they never block the runtime).
-  Requests meanwhile answer `{"code":"no_device"}` while unplugged.
+- **Device thread**: one dedicated `std::thread` owns the `Ups` (hidapi is blocking, so no `spawn_blocking` per call) and all pacing that needs the bus
+  (event poll, interval snapshots, reconnect retry every `daemon.reconnect_s`). It **never touches a file**: a row/event is a timestamped message pushed into the
+  record sink (`record::sink`, `try_send` only, never blocks). Requests meanwhile answer `{"code":"no_device"}` while unplugged.
 - **Async (tokio, `current_thread` runtime)**: the Unix socket server (`UnixListener`, one task per client, newline-delimited JSON with a 1 MiB line limit, 10 s write timeout, 60 s reply timeout),
   request -> device replies (`mpsc` to the device thread, `oneshot` back), the subscribe stream (`broadcast` channel; the device thread skips snapshots/events nobody subscribed to),
-  and signals (`tokio::signal::unix`: SIGTERM/SIGINT = graceful shutdown, SIGHUP = config reload). Shutdown: close clients, device thread writes the `daemon_stop` row and exits (joined via `spawn_blocking`), socket removed, exit 0.
+  the **recording writer** (one task; owns the CSV files via `tokio::fs`, drains the sink) and signals (`tokio::signal::unix`: SIGTERM/SIGINT = graceful shutdown, SIGHUP = config reload).
+  Shutdown: close clients, device thread pushes the `daemon_stop` row and exits (joined via `spawn_blocking`), the writer is sent `Stop`, flushes and syncs, replies (10 s timeout, an error is logged), socket removed, exit 0.
+  Capture is decoupled from disk: a slow or blocked fsync (measured 1-5.6 s under CPU load) costs memory, not rows or timestamps.
   `current_thread` was chosen because the runtime only serves a handful of local clients and signals and does nothing CPU-heavy; the blocking HID work is on its own thread anyway, so more workers would add nothing.
 - **Sync on purpose**: `apc-ups-core` (FFI), its `client` module (std only), the CLI. The device thread's request intake is a poll of the mpsc channel every loop turn (<= 50 ms with a device, 10 ms without), not an async wait.
 - **Source layout** (`crates/apc-ups-daemon/src`): `main.rs` (args, signals), `server.rs` (socket + lifecycle), `device/` (`mod.rs` thread + loop, `connect.rs` reconnect/loss/finish, `poll.rs` status poll + event glue + recording,
-  `commands.rs` request execution, `settings.rs` live config), `config/`, `events.rs`, `record/` (`daily.rs` one file per date, `migrate.rs`), `protocol.rs`.
+  `commands.rs` request execution, `settings.rs` live config), `config/`, `events.rs`, `record/` (`sink.rs` buffer + counters, `writer_async.rs` the writer + fsync policy,
+  `policy.rs` batching decision, `daily.rs` one file per date, `migrate.rs`), `protocol.rs`.
 - **Socket**: `$APC_UPS_SOCKET` or `~/Library/Application Support/apc-ups/apc-upsd.sock` (dir 0700, socket 0600).
   Config: `$APC_UPS_CONFIG` or `~/Library/Application Support/apc-ups/config.toml` (created with defaults). `apc-upsd --socket P --config P` overrides both.
 - **Protocol**: newline-delimited JSON, `{"id":1,"cmd":"..",..}` -> `{"id":1,"ok":true,"result":..}` or
@@ -106,6 +111,7 @@ apc-ups config list             # keys: type, range, default, live
 | `record.voltage_delta_v` | number | > 0 | 2.0 | yes |
 | `daemon.reconnect_s` | number | 0.1..3600 | 2.0 | yes |
 | `daemon.fsync` | boolean | | true | yes |
+| `daemon.fsync_interval_s` | number | >= 0.1 | 5.0 | yes |
 | `daemon.log_level` | string | `warn\|info\|debug` | `info` | yes |
 | `daemon.socket` | string | path, empty = default | empty | no (restart; `--socket` and `$APC_UPS_SOCKET` win) |
 
@@ -125,7 +131,13 @@ voltage_delta_v = 2.0
 - Layout: `<dir>/records/records-YYYY-MM-DD.csv` and `<dir>/events/events-YYYY-MM-DD.csv`, one file per **local** date, folders created as needed.
   Files rotate only by date (never by size): each row goes to the file of its own timestamp's date, so the daemon switches at local midnight. Every new file gets a header.
   If an existing file has a different header (other device), rows go to `<name>-2.csv`, `-3`, ... instead of mixing columns.
-- Records: `timestamp` (local, ISO8601, ms, numeric UTC offset), `trigger` (`interval`, `event:<field>`), then every snapshot field. Flushed after every row, and fsynced unless `daemon.fsync = false`.
+- Records: `timestamp` (local, ISO8601, ms, numeric UTC offset), `trigger` (`interval`, `event:<field>`), then every snapshot field. Rows are written promptly but fsynced lazily
+  (see below); the timestamp is the moment the snapshot was taken on the device thread, not the moment it reached the disk.
+- Buffering and fsync: rows/events wait in memory (channel of 8192, then an overflow of up to 1 000 000 rows; past that the oldest are dropped with one error log).
+  Event-log lines and `event:<field>` rows sync immediately; `interval` rows are written but only synced when `now - last_sync >= daemon.fsync_interval_s` (default 5 s) or on
+  `Flush`/`Stop` (sent by `set`, `self_test`, any config change, SIGHUP and shutdown). `daemon.fsync = false` disables all syncs (rows are still written and flushed).
+  `ping` reports `record: {pending, written, overflowed, slow_events, last_sync_ms_ago}`; `record_get` adds the same object as `stats`.
+  `APC_UPS_SLOW_MS` logs writes/syncs slower than N ms (`slow record write Wms fsync Fms`) and counts them in `slow_events`.
 - Removed keys `record.path`, `daemon.rotate_max_mb`, `daemon.rotate_daily`: an old config.toml that still has them loads (they are ignored with one log warning; an old `record.path`'s parent folder becomes
   `record.dir` if that is absent); `config set` on them is rejected.
 - Migration at daemon start: an old `<dir>/records.csv` / `<dir>/events.csv` is moved into the new folders under the local date of its last row (a taken name gets `-2`); no data is changed.
