@@ -49,7 +49,8 @@ pub struct Field {
 impl Field {
     /// Report length in bytes including the id byte (when ids are used).
     pub fn byte_end(&self) -> usize {
-        (self.bit_offset + self.bit_size).div_ceil(8) as usize
+        // u64 so a field built outside the parser cannot overflow this addition.
+        (u64::from(self.bit_offset) + u64::from(self.bit_size)).div_ceil(8) as usize
     }
 
     /// Extract the raw value from report data (without the id byte).
@@ -59,7 +60,7 @@ impl Field {
         }
         let mut v: u64 = 0;
         for i in 0..self.bit_size {
-            let bit = self.bit_offset + i;
+            let bit = u64::from(self.bit_offset) + u64::from(i);
             if (data[(bit / 8) as usize] >> (bit % 8)) & 1 == 1 {
                 v |= 1 << i;
             }
@@ -78,7 +79,7 @@ impl Field {
         }
         let v = (raw as u64) & ((1u64 << self.bit_size) - 1);
         for i in 0..self.bit_size {
-            let bit = self.bit_offset + i;
+            let bit = u64::from(self.bit_offset) + u64::from(i);
             let (byte, mask) = ((bit / 8) as usize, 1u8 << (bit % 8));
             if (v >> i) & 1 == 1 {
                 data[byte] |= mask;

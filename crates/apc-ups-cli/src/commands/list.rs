@@ -1,5 +1,6 @@
 //! `list`.
 
+use crate::common::clean;
 use apc_ups::{list_devices, Error};
 
 pub fn run() -> Result<(), Error> {
@@ -8,7 +9,7 @@ pub fn run() -> Result<(), Error> {
         return Err(Error::NoDevice);
     }
     for d in devs {
-        println!("{:04x}:{:04x} {} [{}]", d.vendor_id, d.product_id, d.product.unwrap_or_default(), d.path);
+        println!("{:04x}:{:04x} {} [{}]", d.vendor_id, d.product_id, clean(&d.product.unwrap_or_default()), clean(&d.path));
     }
     Ok(())
 }
