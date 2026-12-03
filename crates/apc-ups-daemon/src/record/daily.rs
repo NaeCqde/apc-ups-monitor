@@ -98,10 +98,20 @@ impl DailyFile {
             self.open(day, header)?;
         }
         let f = self.file.as_mut().ok_or_else(|| io::Error::other("no file"))?;
+        let t0 = std::time::Instant::now();
         writeln!(f, "{line}")?;
         f.flush()?;
+        let t1 = std::time::Instant::now();
         if self.fsync {
             f.sync_data()?;
+        }
+        // APC_UPS_SLOW_MS: diagnose missed rows (write vs fsync time).
+        if let Some(limit) = std::env::var("APC_UPS_SLOW_MS").ok().and_then(|v| v.trim().parse::<u128>().ok()).filter(|v| *v > 0) {
+            let (w, t) = (t1 - t0, t0.elapsed());
+            if t.as_millis() >= limit {
+                let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z");
+                eprintln!("{ts} slow record write {}ms fsync {}ms", w.as_millis(), (t - w).as_millis());
+            }
         }
         Ok(())
     }
