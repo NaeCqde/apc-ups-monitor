@@ -33,7 +33,7 @@ pub fn open(write: bool) -> Result<Ups, Error> {
 pub fn connect() -> Result<Client, Error> {
     Client::connect_default().map_err(|e| {
         Error::Io(format!(
-            "cannot reach apc-upsd at {} ({e}). Start it with `apc-ups daemon install` (or `apc-ups daemon start`), or use --direct",
+            "cannot reach apc-ups-monitor-daemon at {} ({e}). Start it with `apc-ups-monitor daemon install` (or `apc-ups-monitor daemon start`), or use --direct",
             default_socket_path().display()
         ))
     })

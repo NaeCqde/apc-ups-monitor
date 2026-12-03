@@ -1,4 +1,4 @@
-//! `apc-ups daemon ...`: macOS launchd management of `apc-upsd`.
+//! `apc-ups-monitor daemon ...`: macOS launchd management of `apc-ups-monitor-daemon`.
 
 use crate::launchd::{parse_pid, plist, wait_pid_gone, LABEL};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use std::process::Command;
 
 #[derive(Subcommand)]
 pub enum DaemonCmd {
-    /// Copy apc-upsd to ~/.local/bin, write the LaunchAgent and load it
+    /// Copy apc-ups-monitor-daemon to ~/.local/bin, write the LaunchAgent and load it
     Install,
     /// Unload the LaunchAgent and remove the plist (logs and config stay)
     Uninstall,
@@ -45,11 +45,11 @@ fn plist_path() -> Result<PathBuf, Error> {
 }
 
 fn log_path() -> Result<PathBuf, Error> {
-    Ok(home()?.join("Library/Logs/apc-ups/apc-upsd.log"))
+    Ok(home()?.join("Library/Logs/apc-ups/apc-ups-monitor-daemon.log"))
 }
 
 fn bin_path() -> Result<PathBuf, Error> {
-    Ok(home()?.join(".local/bin/apc-upsd"))
+    Ok(home()?.join(".local/bin/apc-ups-monitor-daemon"))
 }
 
 fn domain() -> Result<String, Error> {
@@ -82,7 +82,7 @@ fn bootout() -> Result<(), Error> {
         }
         if let Some(pid) = pid {
             wait_pid_gone(pid, Duration::from_secs(15), Duration::from_millis(50))
-                .map_err(|()| err(format!("apc-upsd (pid {pid}) is still running 15 s after bootout; it did not shut down, not killing it")))?;
+                .map_err(|()| err(format!("apc-ups-monitor-daemon (pid {pid}) is still running 15 s after bootout; it did not shut down, not killing it")))?;
         }
     }
     Ok(())
@@ -91,7 +91,7 @@ fn bootout() -> Result<(), Error> {
 fn bootstrap() -> Result<(), Error> {
     let pl = plist_path()?;
     if !pl.exists() {
-        return Err(err("not installed; run `apc-ups daemon install`"));
+        return Err(err("not installed; run `apc-ups-monitor daemon install`"));
     }
     let dom = domain()?;
     let mut tries = 0;
@@ -132,7 +132,7 @@ fn sign(bin: &std::path::Path) -> Result<(), Error> {
 
 fn install() -> Result<(), Error> {
     let exe = std::env::current_exe().map_err(|e| err(e.to_string()))?;
-    let src = exe.with_file_name("apc-upsd");
+    let src = exe.with_file_name("apc-ups-monitor-daemon");
     if !src.exists() {
         return Err(err(format!("{} not found; build it with `cargo build --release`", src.display())));
     }

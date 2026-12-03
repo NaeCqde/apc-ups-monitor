@@ -1,4 +1,4 @@
-//! `apc-ups` command line tool.
+//! `apc-ups-monitor` command line tool.
 
 mod commands;
 mod common;
@@ -11,9 +11,9 @@ use commands::{config, dump, events, list, record, set_cmd, status, watch};
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "apc-ups", version, about = "Read and control APC USB UPS devices")]
+#[command(name = "apc-ups-monitor", version, about = "Read and control APC USB UPS devices")]
 struct Cli {
-    /// Talk to the USB device directly instead of through `apc-upsd` (the device is exclusive: stop the daemon first)
+    /// Talk to the USB device directly instead of through `apc-ups-monitor-daemon` (the device is exclusive: stop the daemon first)
     #[arg(long, global = true)]
     direct: bool,
     #[command(subcommand)]
@@ -51,7 +51,7 @@ enum Cmd {
         #[command(subcommand)]
         action: ConfigCmd,
     },
-    /// Install and control the launchd service for `apc-upsd`
+    /// Install and control the launchd service for `apc-ups-monitor-daemon`
     Daemon {
         #[command(subcommand)]
         action: daemon_cmd::DaemonCmd,

@@ -10,7 +10,7 @@ name = "apc_upsd"
 path = "src/lib.rs"
 
 [[bin]]
-name = "apc-upsd"
+name = "apc-ups-monitor-daemon"
 path = "src/main.rs"
 
 [dependencies]

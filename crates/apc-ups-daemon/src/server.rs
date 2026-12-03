@@ -66,7 +66,7 @@ impl Daemon {
         }
         if sock.exists() {
             if UnixStream::connect(&sock).await.is_ok() {
-                return Err(format!("another apc-upsd is already listening on {}", sock.display()));
+                return Err(format!("another apc-ups-monitor-daemon is already listening on {}", sock.display()));
             }
             std::fs::remove_file(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
         }

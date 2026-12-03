@@ -6,7 +6,7 @@ license.workspace = true
 description = "Command line tool for APC USB UPS devices"
 
 [[bin]]
-name = "apc-ups"
+name = "apc-ups-monitor"
 path = "src/main.rs"
 
 [dependencies]
