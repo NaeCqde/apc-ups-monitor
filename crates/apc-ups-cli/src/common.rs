@@ -8,9 +8,27 @@ use std::time::Duration;
 pub fn fmt_value(f: &FieldValue) -> String {
     let mut s = if f.unit.is_empty() { format!("{}", f.value) } else { format!("{} {}", f.value, f.unit) };
     if let Some(t) = &f.text {
-        s = format!("{t} ({s})");
+        // `text` can come from a string descriptor of the device.
+        s = format!("{} ({s})", clean(t));
     }
     s
+}
+
+/// Escape control characters in device-supplied text. A crafted HID descriptor/report could otherwise
+/// put ANSI/OSC escape sequences into the terminal (clear the screen, change the title, copy via OSC 52).
+pub fn clean(s: &str) -> String {
+    if !s.chars().any(char::is_control) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub fn open(write: bool) -> Result<Ups, Error> {
@@ -58,4 +76,17 @@ pub fn require_yes(yes: bool, what: &str) -> Result<(), Error> {
 
 pub fn show(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_escapes_only_control_characters() {
+        assert_eq!(clean("APC RS 1200S"), "APC RS 1200S");
+        assert_eq!(clean("Ünïcode \"quoted\" \\ ok"), "Ünïcode \"quoted\" \\ ok");
+        assert_eq!(clean("x\u{1b}[31mred"), "x\\u{1b}[31mred");
+        assert_eq!(clean("a\nb\tc"), "a\\u{a}b\\u{9}c");
+    }
 }

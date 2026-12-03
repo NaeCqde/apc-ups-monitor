@@ -136,6 +136,8 @@ impl Transport for HidTransport {
     }
 
     fn get_string(&self, index: u32) -> Result<Option<String>> {
-        Ok(self.dev.get_indexed_string(index as i32)?.map(|s| s.trim().to_string()))
+        // A descriptor can carry any 32-bit string index; hidapi takes an i32. Never wrap it to a negative index.
+        let Ok(index) = i32::try_from(index) else { return Ok(None) };
+        Ok(self.dev.get_indexed_string(index)?.map(|s| s.trim().to_string()))
     }
 }

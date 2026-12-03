@@ -16,7 +16,10 @@ report descriptor (hex) and every readable FEATURE report (id: bytes). A working
    report size 0x75, count 0x95, logical min/max 0x15/0x25/0x16/0x26/0x17/0x27, unit exponent 0x55, unit 0x65/0x66/0x67,
    input 0x81 / output 0x91 / feature 0xB1, end collection). Result: list of Field { report_id, kind(Input|Feature),
    usage_page, usage, bit_offset, bit_size, logical_min, logical_max, unit_exponent, unit, writable(from Feature flags: bit0 Const=0 and not read-only 0xb1 0x22 = Data,Var,Abs,NoPref? -> writable only if flags has Volatile/Buffered semantics; treat 0xA2 (Data,Var,Abs,Volatile) as read-only status and 0x22 as settable config) }.
-   Note multi-byte values are little-endian; sign extension when logical_min < 0.
+   Note multi-byte values are little-endian; sign extension when logical_min < 0. The descriptor is untrusted input
+   from the device: the parser rejects (with `Error::Descriptor`) a report larger than 64 KiB, a Report Count above
+   65535, more than 1 000 000 values or more than 4096 fields in one descriptor, so a crafted device cannot make the
+   daemon loop or allocate without bound.
 2. A table maps (usage_page, usage) -> stable string name + unit + scale, e.g. (0x84,0x66)->"battery.charge_pct"? Use the HID
    Power Device usage table (page 0x84 Power Device, 0x85 Battery System). Include at least: remaining capacity (0x85/0x66),
    runtime to empty (0x85/0x68, seconds), input voltage (0x84/0x30), output voltage, load percent (0x84/0x35), frequency,

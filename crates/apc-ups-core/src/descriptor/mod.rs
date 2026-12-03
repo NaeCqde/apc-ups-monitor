@@ -7,6 +7,17 @@ use std::collections::HashMap;
 mod field;
 pub use field::{Field, ReportKind};
 
+// A report descriptor comes from the device and is untrusted: a malformed or malicious one must never be able
+// to make the parser spin or allocate without bound. The limits are far above any real HID Power Device.
+/// Largest report a descriptor may declare (USB HID reports are at most 64 KiB).
+const MAX_REPORT_BITS: u64 = 8 * 64 * 1024;
+/// Largest HID `Report Count` of one main item.
+const MAX_COUNT: u32 = 65_535;
+/// Values (report count summed over the descriptor) the parser will walk.
+const MAX_PROCESSED_VALUES: u64 = 1_000_000;
+/// Fields kept from one descriptor (the RS 1200S has 105).
+const MAX_FIELDS: usize = 4096;
+
 /// A parsed report descriptor.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReportDescriptor {
@@ -56,6 +67,7 @@ impl ReportDescriptor {
         let mut string_index: Option<u32> = None;
         let mut path: Vec<(u16, u16)> = Vec::new();
         let mut fields = Vec::new();
+        let mut processed_values: u64 = 0;
 
         let mut i = 0usize;
         while i < bytes.len() {
@@ -92,8 +104,29 @@ impl ReportDescriptor {
                             let mut list = usages.clone();
                             if list.is_empty() {
                                 if let (Some(a), Some(z)) = (umin, umax) {
-                                    list = (a..=z.min(a + 0xffff)).map(|u| (g.page, u as u16)).collect();
+                                    // Only the first `count` usages are used (the rest repeat the last one), so do
+                                    // not materialise a whole range for a main item that consumes one value.
+                                    let last = z.min(a.saturating_add(0xffff));
+                                    list = (a..=last).take(g.count as usize).map(|u| (g.page, u as u16)).collect();
                                 }
+                            }
+                            if list.len() > g.count as usize {
+                                list.truncate(g.count as usize);
+                            }
+                            let end = u64::from(*off) + u64::from(g.size) * u64::from(g.count);
+                            if g.count > MAX_COUNT || end > MAX_REPORT_BITS {
+                                return Err(Error::Descriptor(format!(
+                                    "report 0x{report_id:02x} too large: {} values of {} bits",
+                                    g.count, g.size
+                                )));
+                            }
+                            processed_values = processed_values.saturating_add(u64::from(g.count));
+                            if processed_values > MAX_PROCESSED_VALUES {
+                                return Err(Error::Descriptor("descriptor declares too many values".into()));
+                            }
+                            let pushed = if constant || list.is_empty() { 0 } else { g.count as usize };
+                            if fields.len().saturating_add(pushed) > MAX_FIELDS {
+                                return Err(Error::Descriptor("descriptor declares too many fields".into()));
                             }
                             for n in 0..g.count {
                                 let start = *off;
@@ -188,5 +221,48 @@ impl ReportDescriptor {
         ids.sort_unstable();
         ids.dedup();
         ids
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_an_unbounded_report_count() {
+        // Report Count = 0xffffffff: walking it would allocate/loop for hours.
+        let e = ReportDescriptor::parse_hex("05 84 09 04 a1 01 85 01 75 08 97 ff ff ff ff 81 02 c0").unwrap_err();
+        assert!(e.to_string().contains("too large"), "{e}");
+    }
+
+    #[test]
+    fn rejects_a_report_larger_than_64_kib() {
+        // 65535 values of 32 bits = 2 Mbit, above the 64 KiB report limit.
+        let e = ReportDescriptor::parse_hex("05 84 09 04 a1 01 85 01 75 20 96 ff ff 81 02 c0").unwrap_err();
+        assert!(e.to_string().contains("too large"), "{e}");
+    }
+
+    #[test]
+    fn rejects_too_many_fields() {
+        // 5000 valid 1-byte fields are more than any HID Power Device has.
+        let e = ReportDescriptor::parse_hex("05 84 a1 01 85 01 09 04 75 08 96 88 13 81 02 c0").unwrap_err();
+        assert!(e.to_string().contains("too many fields"), "{e}");
+    }
+
+    #[test]
+    fn a_usage_range_is_only_materialised_as_far_as_the_count() {
+        // Usage Minimum 0, Usage Maximum 0xffff, Report Count 1: one field, no 65536-entry list.
+        let d = ReportDescriptor::parse_hex("05 84 19 00 2a ff ff 75 08 95 01 81 02").unwrap();
+        assert_eq!(d.fields.len(), 1);
+        assert_eq!((d.fields[0].usage_page, d.fields[0].usage), (0x84, 0x0000));
+    }
+
+    #[test]
+    fn counts_zero_size_values_against_the_work_limit() {
+        // Sixteen constant main items of 65535 zero-bit values: no allocation, but still bounded work.
+        let item = "96 ff ff 75 00 81 01 ";
+        let hex: String = item.repeat(16);
+        let e = ReportDescriptor::parse_hex(&hex).unwrap_err();
+        assert!(e.to_string().contains("too many values"), "{e}");
     }
 }

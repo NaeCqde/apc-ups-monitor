@@ -1,12 +1,12 @@
 //! `events`.
 
-use crate::common::connect;
+use crate::common::{clean, connect};
 use apc_ups::Error;
 use serde_json::{json, Value};
 
 fn print_event(e: &Value) {
     let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
-    println!("{} {} {} -> {}", s("ts"), s("name"), s("old"), s("new"));
+    println!("{} {} {} -> {}", clean(&s("ts")), clean(&s("name")), clean(&s("old")), clean(&s("new")));
 }
 
 pub fn run(follow: bool, n: usize) -> Result<(), Error> {
@@ -16,7 +16,7 @@ pub fn run(follow: bool, n: usize) -> Result<(), Error> {
         Ok(t) => {
             for r in t["rows"].as_array().into_iter().flatten() {
                 let g = |i: usize| r[i].as_str().unwrap_or("");
-                println!("{} {} {} -> {}", g(0), g(1), g(2), g(3));
+                println!("{} {} {} -> {}", clean(g(0)), clean(g(1)), clean(g(2)), clean(g(3)));
             }
         }
         Err(Error::Remote { .. }) if follow => {} // no event file yet

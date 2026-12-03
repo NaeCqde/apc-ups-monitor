@@ -390,8 +390,13 @@ async fn buffered_rows_survive_and_stop_flushes() {
     .await
     .unwrap();
     let mut c = Client::connect(&sock).unwrap();
+    // Wait until enough rows were captured (written or still buffered): the writer can lag behind
+    // the 0.1 s interval on a slow CI machine, so a fixed sleep or a `written` threshold is racy.
     let p = wait_for("rows recorded", || {
-        c.call("ping", Value::Null).ok().filter(|p| p["record"]["written"].as_u64().unwrap_or(0) >= 5)
+        c.call("ping", Value::Null).ok().filter(|p| {
+            let r = &p["record"];
+            r["written"].as_u64().unwrap_or(0) + r["pending"].as_u64().unwrap_or(0) >= 8
+        })
     });
     assert!(p["record"]["pending"].as_u64().is_some());
     std::thread::sleep(Duration::from_millis(300));
