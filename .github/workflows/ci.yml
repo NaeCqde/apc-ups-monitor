@@ -120,10 +120,6 @@ jobs:
             - uses: actions/checkout@v4
             - uses: dtolnay/rust-toolchain@stable
             - uses: Swatinem/rust-cache@v2
-            # hidapi's Linux backend is compiled from C and finds the device through udev
-            - name: Install udev
-              if: runner.os == 'Linux'
-              run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
             - name: Test
               run: cargo test --locked
             - name: Build
@@ -161,19 +157,11 @@ jobs:
             - uses: Swatinem/rust-cache@v2
               with:
                   key: ${{ matrix.platform.os-name }}
-            # The only C code in the programs is hidapi. On Linux its hidraw backend links libudev, and `musl-gcc` from
-            # this package compiles it for the musl target.
-            - name: Install musl tools and udev
-              if: runner.os == 'Linux'
-              run: sudo apt-get update && sudo apt-get install -y musl-tools libudev-dev pkg-config
+            # No C is compiled: on Linux hidapi talks to hidraw through its native backend (basic-udev, pure Rust), so a
+            # musl target links statically without libudev and without a C cross compiler.
             - name: Build
               shell: bash
-              env:
-                  CC_x86_64_unknown_linux_musl: musl-gcc
-                  CC_aarch64_unknown_linux_musl: musl-gcc
-              run: |
-                  if [[ "${{ matrix.platform.target }}" == *linux-musl ]]; then export RUSTFLAGS="-Ctarget-feature=+crt-static"; fi
-                  cargo build --locked --release ${{ matrix.platform.target && format('--target {0}', matrix.platform.target) }}
+              run: cargo build --locked --release ${{ matrix.platform.target && format('--target {0}', matrix.platform.target) }}
 
             # Run what was built: the help of both programs needs no device.
             - name: Smoke test
