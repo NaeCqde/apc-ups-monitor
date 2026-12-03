@@ -1,7 +1,10 @@
-# apc-ups
+# apc-ups-monitor
 
 Rust library, CLI, C ABI and Python binding for APC USB UPS devices that speak the
 generic **HID Power Device** class. Developed against an *APC RS 1200S* (BR1200S, USB `051d:0002`) on macOS.
+
+The repository and directory are named `apc-ups-monitor`; the crates and the binaries keep the
+short name: library `apc_ups`, CLI `apc-ups`, daemon `apc-upsd`.
 
 The report descriptor is parsed at runtime; report ids are never hard-coded in logic. Fields are identified by
 (usage page, usage) and the enclosing collection, units come from the descriptor's unit and exponent.
