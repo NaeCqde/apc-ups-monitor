@@ -8,6 +8,11 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// The LaunchAgent plist text.
+///
+/// `ProcessType` is `Interactive`: measured 2026-12-03, with `Background` the HID reads of a loaded machine were
+/// starved (feature reads of 330-900 ms, loop late 2.5 s, 42 of 75 expected rows recorded); with `Interactive` the
+/// same load recorded all 75 rows and nothing was slow. The UPS poll needs to keep its pace, so it must not be
+/// treated as background work.
 pub fn plist(binary: &str, log_path: &str) -> String {
     let (b, l) = (xml_escape(binary), xml_escape(log_path));
     format!(
@@ -32,7 +37,7 @@ pub fn plist(binary: &str, log_path: &str) -> String {
 	<key>StandardErrorPath</key>
 	<string>{l}</string>
 	<key>ProcessType</key>
-	<string>Background</string>
+	<string>Interactive</string>
 </dict>
 </plist>
 "#
@@ -53,7 +58,7 @@ mod tests {
             "<key>ThrottleInterval</key>\n\t<integer>5</integer>",
             "<key>StandardOutPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-upsd.log</string>",
             "<key>StandardErrorPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-upsd.log</string>",
-            "<key>ProcessType</key>\n\t<string>Background</string>",
+            "<key>ProcessType</key>\n\t<string>Interactive</string>",
             "<array>\n\t\t<string>/Users/x/.local/bin/apc-upsd</string>\n\t</array>",
         ] {
             assert!(p.contains(needle), "missing {needle:?} in\n{p}");
