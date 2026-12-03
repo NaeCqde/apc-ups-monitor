@@ -67,7 +67,14 @@ pub const KEYS: &[KeySpec] = &[
         ty: "boolean",
         range: "true|false",
         live: true,
-        about: "fsync after every CSV row",
+        about: "fsync at all (false = never sync)",
+    },
+    KeySpec {
+        key: "daemon.fsync_interval_s",
+        ty: "number",
+        range: ">= 0.1",
+        live: true,
+        about: "interval rows are synced at most this often (event rows always)",
     },
     KeySpec {
         key: "daemon.log_level",
