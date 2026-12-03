@@ -37,11 +37,13 @@ impl State {
             Command::Set { name, value } => {
                 let back = self.with_write(|u| u.set_field(&name, value))?;
                 log(&format!("set {name} = {value} (read back {back})"));
+                self.flush_records();
                 Ok(json!({"readback": back}))
             }
             Command::SelfTest { deep } => {
                 self.with_write(|u| u.self_test(if deep { TestKind::Deep } else { TestKind::Quick }))?;
                 log(&format!("self test requested (deep={deep})"));
+                self.flush_records();
                 Ok(json!({"started": true}))
             }
             Command::Beep { mode } => {
@@ -55,7 +57,13 @@ impl State {
                 log(&format!("beeper set to {mode}"));
                 Ok(json!({"mode": mode}))
             }
-            Command::RecordGet => serde_json::to_value(self.rc()).map_err(|e| ApiError::new("internal", e.to_string())),
+            Command::RecordGet => {
+                let mut v = serde_json::to_value(self.rc()).map_err(|e| ApiError::new("internal", e.to_string()))?;
+                if let Value::Object(m) = &mut v {
+                    m.insert("stats".into(), self.w.shared.record.stats().json());
+                }
+                Ok(v)
+            }
             Command::RecordSet(m) => self.record_set(m),
             Command::ConfigGet { key } => self.config_get(key),
             Command::ConfigSet { key, value } => self.config_set(key, value),
@@ -63,8 +71,8 @@ impl State {
             Command::ConfigReset { key } => self.config_reset(key),
             Command::LogTail { n, which } => {
                 let path = match which.as_str() {
-                    "records" => self.writer.current_path(),
-                    "events" => self.events.path(),
+                    "records" => self.w.shared.record.records_path(),
+                    "events" => self.w.shared.record.events_path(),
                     _ => return Err(ApiError::new("invalid_argument", "which must be records or events")),
                 };
                 let (header, rows) = record::tail(&path, n).map_err(|e| ApiError::new("io_error", format!("{}: {e}", path.display())))?;

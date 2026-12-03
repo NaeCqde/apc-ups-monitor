@@ -9,7 +9,7 @@ use crate::config::{Config, Mode, RecordConfig};
 use crate::events::{is_watched, Detector, Event};
 use crate::{log, log_debug, log_warn};
 use crate::protocol::{ApiError, Command};
-use crate::record::{self, EventLog, RecordWriter};
+use crate::record::{self, RecordSink, WriterConfig};
 use apc_ups::{BeeperMode, Error, Snapshot, TestKind, Ups};
 use chrono::Local;
 use serde_json::{json, Value};
@@ -56,17 +56,20 @@ pub struct Shared {
     pub event_subs: AtomicUsize,
     /// Connections that want interval snapshots.
     pub snapshot_subs: AtomicUsize,
+    /// Recording sink: the device thread offers, the async writer persists.
+    pub record: RecordSink,
 }
 
 impl Shared {
     /// Fresh state.
-    pub fn new() -> Arc<Self> {
+    pub fn new(record: RecordSink) -> Arc<Self> {
         Arc::new(Self {
             connected: AtomicBool::new(false),
             started: Instant::now(),
             bus: broadcast::channel(1024).0,
             event_subs: AtomicUsize::new(0),
             snapshot_subs: AtomicUsize::new(0),
+            record,
         })
     }
 }
@@ -93,8 +96,6 @@ struct State {
     w: Worker,
     ups: Option<Ups>,
     last: Option<Snapshot>,
-    writer: RecordWriter,
-    events: EventLog,
     det: Detector,
     last_input: HashMap<u8, Vec<u8>>,
     next_interval: Instant,
@@ -121,8 +122,6 @@ pub fn run(w: Worker, stop: Arc<AtomicBool>) {
         log(&m);
     }
     let mut s = State {
-        writer: RecordWriter::new(r.records_dir()),
-        events: EventLog::new(r.events_dir()),
         det: Detector::new(r.voltage_delta_v),
         ups: None,
         last: None,

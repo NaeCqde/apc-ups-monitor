@@ -22,14 +22,20 @@ impl State {
     }
 
     pub(super) fn write_row(&mut self, trigger: &str, snap: &Snapshot) {
-        if let Err(e) = self.writer.write(Local::now(), trigger, snap) {
-            log_warn(&format!("record write failed: {e}"));
-        }
+        // Never blocks: the async writer does the file I/O.
+        self.w.shared.record.row(Local::now(), trigger, snap);
     }
 
     pub(super) fn write_event_log(&mut self, ev: &Event) {
-        if let Err(e) = self.events.append(Local::now(), &ev.name, &ev.old, &ev.new) {
-            log_warn(&format!("event log write failed: {e}"));
+        self.w.shared.record.event(Local::now(), &ev.name, &ev.old, &ev.new);
+    }
+
+    /// Ask the writer to persist everything buffered (rare commands: set, self_test, config change).
+    pub(super) fn flush_records(&self) {
+        match self.w.shared.record.flush().blocking_recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => log_warn(&format!("record flush failed: {e}")),
+            Err(_) => log_warn("record flush: writer is gone"),
         }
     }
 

@@ -6,6 +6,7 @@
 use crate::config::Config;
 use crate::device::{self, Factory, Message, Request, Shared, Worker};
 use crate::protocol::{err_response, ok_response, parse_request, ApiError, Command};
+use crate::record::{self, RecordSink, WriterConfig};
 use crate::{log, log_warn};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
@@ -33,6 +34,12 @@ pub struct Options {
     pub config_path: PathBuf,
     /// Opens the UPS (called on the device thread).
     pub factory: Factory,
+    /// Recording sink channel capacity (0 = default 8192; tests use a tiny one).
+    pub writer_capacity: usize,
+}
+
+fn writer_config(cfg: &Config) -> WriterConfig {
+    WriterConfig { records_dir: cfg.record.records_dir(), events_dir: cfg.record.events_dir(), fsync: cfg.daemon.fsync, fsync_interval_s: cfg.daemon.fsync_interval_s }
 }
 
 /// A running daemon.
@@ -43,6 +50,8 @@ pub struct Daemon {
     shutdown: watch::Sender<bool>,
     device: JoinHandle<()>,
     accept: tokio::task::JoinHandle<()>,
+    sink: RecordSink,
+    writer: tokio::task::JoinHandle<()>,
 }
 
 impl Daemon {
@@ -66,14 +75,20 @@ impl Daemon {
         log(&format!("listening on {}", sock.display()));
 
         let stop = Arc::new(AtomicBool::new(false));
-        let shared = Shared::new();
+        let (sink, sink_rx) = if opts.writer_capacity > 0 {
+            RecordSink::with_capacity(opts.writer_capacity, writer_config(&cfg))
+        } else {
+            RecordSink::new(writer_config(&cfg))
+        };
+        let writer = record::spawn(sink_rx);
+        let shared = Shared::new(sink.clone());
         let (tx, rx) = mpsc::unbounded_channel::<Request>();
         let worker = Worker { factory: opts.factory, cfg, cfg_path: Some(opts.config_path), rx, shared: shared.clone() };
         let st = stop.clone();
         let device = std::thread::Builder::new().name("device".into()).spawn(move || device::run(worker, st)).map_err(|e| e.to_string())?;
         let (shutdown, shutdown_rx) = watch::channel(false);
         let accept = tokio::spawn(accept_loop(listener, tx.clone(), shared, shutdown_rx));
-        Ok(Daemon { stop, tx, socket: sock, shutdown, device, accept })
+        Ok(Daemon { stop, tx, socket: sock, shutdown, device, accept, sink, writer })
     }
 
     /// Re-read config.toml and apply it (what SIGHUP does).
@@ -86,7 +101,7 @@ impl Daemon {
         }
     }
 
-    /// Graceful stop: close the clients, let the device thread write the stop row, remove the socket.
+    /// Graceful stop: close the clients, let the device thread write the stop row, persist it, remove the socket.
     pub async fn stop(self) {
         let _ = self.shutdown.send(true);
         let _ = self.accept.await;
@@ -94,6 +109,12 @@ impl Daemon {
         // The device thread may still be finishing a ~0.1 s snapshot: join it off the runtime.
         let dev = self.device;
         let _ = tokio::task::spawn_blocking(move || dev.join()).await;
+        // The daemon_stop row is buffered: let the writer flush and sync before exiting.
+        let reply = self.sink.stop();
+        if let Err(e) = record::await_reply(reply, Duration::from_secs(10)).await {
+            log_warn(&format!("record writer did not finish cleanly: {e}"));
+        }
+        let _ = self.writer.await;
         let _ = std::fs::remove_file(&self.socket);
         log("stopped");
     }
@@ -185,7 +206,7 @@ async fn serve(conn: UnixStream, dev: mpsc::UnboundedSender<Request>, shared: Ar
                     "version": env!("CARGO_PKG_VERSION"),
                     "uptime_s": shared.started.elapsed().as_secs_f64(),
                     "device_connected": shared.connected.load(Ordering::Relaxed),
-                });
+                    "record": shared.record.stats().json() });
                 if !send(&mut out, &ok_response(&id, r)).await {
                     return;
                 }
