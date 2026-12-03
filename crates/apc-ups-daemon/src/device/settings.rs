@@ -7,18 +7,19 @@ use super::*;
 impl State {
     pub(super) fn configure_writers(&mut self) {
         let dc = &self.w.cfg.daemon;
-        self.writer.configure(dc.fsync);
-        self.events.set_fsync(dc.fsync);
+        let rc = &self.w.cfg.record;
+        self.w.shared.record.configure(WriterConfig {
+            records_dir: rc.records_dir(),
+            events_dir: rc.events_dir(),
+            fsync: dc.fsync,
+            fsync_interval_s: dc.fsync_interval_s,
+        });
     }
 
     /// Make `new` the running config: every live setting takes effect now.
     pub(super) fn apply(&mut self, new: Config) {
         let old = std::mem::replace(&mut self.w.cfg, new);
         let cfg = self.w.cfg.clone();
-        if cfg.record.dir != old.record.dir {
-            self.writer = RecordWriter::new(cfg.record.records_dir());
-            self.events = EventLog::new(cfg.record.events_dir());
-        }
         self.configure_writers();
         self.det.set_voltage_delta(cfg.record.voltage_delta_v);
         crate::set_log_level(cfg.daemon.log_level);
@@ -42,6 +43,7 @@ impl State {
         }
         let ch = self.w.cfg.changes(&new);
         self.apply(new);
+        self.flush_records();
         Ok(ch)
     }
 
@@ -89,6 +91,7 @@ impl State {
         let new = Config::load(&p).map_err(|e| ApiError::new("invalid_config", e))?;
         let ch = self.w.cfg.changes(&new);
         self.apply(new);
+        self.flush_records();
         log(&format!("config reloaded from {}: {} change(s)", p.display(), ch.len()));
         Ok(json!({"path": p.display().to_string(), "changed": ch.iter().map(crate::config::Change::to_json).collect::<Vec<_>>()}))
     }

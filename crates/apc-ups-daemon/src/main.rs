@@ -40,6 +40,7 @@ async fn main() -> ExitCode {
         socket: args.socket.or(from_env).or(from_cfg).unwrap_or_else(apc_ups::client::default_socket_path),
         config_path,
         factory: Box::new(Ups::open),
+        writer_capacity: 0,
     };
     let daemon = match Daemon::start(opts).await {
         Ok(d) => d,

@@ -108,6 +108,7 @@ async fn daemon_end_to_end() {
             }
             Ups::with_transport(Box::new(Mock(h2.clone())))
         }),
+        writer_capacity: 0,
     })
     .await
     .unwrap();
@@ -119,6 +120,8 @@ async fn daemon_end_to_end() {
     let mut c = Client::connect(&sock).unwrap();
     let ping = wait_for("device", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(true)));
     assert!(ping["version"].is_string());
+    assert!(ping["record"]["pending"].is_u64() && ping["record"]["written"].is_u64(), "{ping}");
+    assert!(ping["record"]["overflowed"].is_u64(), "{ping}");
 
     // snapshot has the same shape as apc_ups_snapshot_json
     let snap = c.call("snapshot", Value::Null).unwrap();
@@ -134,7 +137,9 @@ async fn daemon_end_to_end() {
     assert!(matches!(&e, Error::Remote { code, .. } if code == "unknown_cmd"));
 
     // record_get / record_set persist and apply
-    assert_eq!(c.call("record_get", Value::Null).unwrap()["mode"], json!("event"));
+    let rg = c.call("record_get", Value::Null).unwrap();
+    assert_eq!(rg["mode"], json!("event"));
+    assert!(rg["stats"]["pending"].is_u64() && rg["stats"]["written"].is_u64(), "{rg}");
     let n = c.call("record_set", json!({"mode": "both", "interval_s": 0.2})).unwrap();
     assert_eq!(n["mode"], json!("both"));
     assert!(std::fs::read_to_string(&cfg).unwrap().contains("mode = \"both\""));
@@ -192,7 +197,7 @@ async fn rig(extra: &str) -> Rig {
     let rec = dir.path().join("logs/records");
     std::fs::write(&cfg, format!("[record]\nmode = \"off\"\ninterval_s = 0.1\nevent_poll_ms = 20\ndir = \"{}\"\n{extra}", dir.path().join("logs").display())).unwrap();
     let hw = hw();
-    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg.clone(), factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))) }).await.unwrap();
+    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg.clone(), factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))), writer_capacity: 0 }).await.unwrap();
     let mut c = Client::connect(&sock).unwrap();
     wait_for("device", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(true)));
     Rig { dir, daemon, cfg, rec, c }
@@ -317,7 +322,7 @@ async fn legacy_config_and_files_are_migrated_at_start() {
     std::fs::write(&cfg, format!("[record]\nmode = \"off\"\npath = \"{}/records.csv\"\n[daemon]\nrotate_max_mb = 5\nrotate_daily = true\n", logs.display())).unwrap();
     let hw = hw();
     let sock = dir.path().join("run/d.sock");
-    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg, factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))) }).await.unwrap();
+    let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg, factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))), writer_capacity: 0 }).await.unwrap();
     let mut c = Client::connect(&sock).unwrap();
     wait_for("device", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(true)));
     assert_eq!(c.call("config_get", json!({"key": "record.dir"})).unwrap()["value"], json!(logs.display().to_string()));
@@ -327,4 +332,47 @@ async fn legacy_config_and_files_are_migrated_at_start() {
     assert_eq!(rows(&logs.join("events")).len(), 1);
     drop(c);
     daemon.stop().await;
+}
+
+/// A tiny channel plus a slow consumer forces rows through the overflow; capture keeps every
+/// timestamp and `stop()` flushes all buffered rows before the daemon exits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_rows_survive_and_stop_flushes() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("run/d.sock");
+    let cfg = dir.path().join("config.toml");
+    let logs = dir.path().join("logs");
+    std::fs::write(
+        &cfg,
+        format!("[record]\nmode = \"interval\"\ninterval_s = 0.1\nevent_poll_ms = 20\ndir = \"{}\"\n[daemon]\nfsync = false\n", logs.display()),
+    )
+    .unwrap();
+    let hw = hw();
+    let daemon = Daemon::start(Options {
+        socket: sock.clone(),
+        config_path: cfg,
+        factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))),
+        writer_capacity: 2,
+    })
+    .await
+    .unwrap();
+    let mut c = Client::connect(&sock).unwrap();
+    let p = wait_for("rows recorded", || {
+        c.call("ping", Value::Null).ok().filter(|p| p["record"]["written"].as_u64().unwrap_or(0) >= 5)
+    });
+    assert!(p["record"]["pending"].as_u64().is_some());
+    std::thread::sleep(Duration::from_millis(300));
+    drop(c);
+    daemon.stop().await;
+
+    let rs = rows(&logs.join("records"));
+    assert!(rs.len() >= 8, "rows: {}", rs.len());
+    // capture timestamps are kept as they were taken (strictly increasing, local ISO8601)
+    for w in rs.windows(2) {
+        assert!(w[0][0] < w[1][0], "{} then {}", w[0][0], w[1][0]);
+        assert!(chrono::DateTime::parse_from_rfc3339(&w[0][0]).is_ok(), "{}", w[0][0]);
+    }
+    // stop flushed the buffered rows, including the daemon_stop row
+    assert_eq!(rs.last().unwrap()[1], "event:daemon_stop");
+    assert!(rows(&logs.join("events")).iter().any(|r| r[1] == "daemon_stop"));
 }
