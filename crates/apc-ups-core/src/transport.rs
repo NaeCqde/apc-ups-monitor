@@ -66,6 +66,20 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>> {
         .collect())
 }
 
+/// Diagnostic: with `APC_UPS_SLOW_MS` set, every HID read slower than that many milliseconds is
+/// printed to stderr as `<local time> slow <what> <n>ms`, to find out why recorded rows are missing.
+fn slow_ms() -> Option<u128> {
+    std::env::var("APC_UPS_SLOW_MS").ok().and_then(|v| v.trim().parse().ok()).filter(|v| *v > 0)
+}
+
+fn note_slow(what: &str, elapsed: std::time::Duration) {
+    let Some(limit) = slow_ms() else { return };
+    if elapsed.as_millis() >= limit {
+        let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z");
+        eprintln!("{ts} slow {what} {}ms", elapsed.as_millis());
+    }
+}
+
 /// Real device through hidapi.
 pub struct HidTransport {
     dev: hidapi::HidDevice,
@@ -97,7 +111,9 @@ impl Transport for HidTransport {
     fn get_feature_report(&self, id: u8, len: usize) -> Result<Vec<u8>> {
         let mut buf = vec![0u8; len.max(2)];
         buf[0] = id;
+        let t0 = std::time::Instant::now();
         let n = self.dev.get_feature_report(&mut buf)?;
+        note_slow(&format!("feature id=0x{id:02x}"), t0.elapsed());
         buf.truncate(n);
         Ok(buf)
     }
@@ -109,7 +125,9 @@ impl Transport for HidTransport {
 
     fn read_input(&self, timeout_ms: i32) -> Result<Option<Vec<u8>>> {
         let mut buf = [0u8; 256];
+        let t0 = std::time::Instant::now();
         let n = self.dev.read_timeout(&mut buf, timeout_ms)?;
+        note_slow(&format!("input timeout={timeout_ms}"), t0.elapsed());
         Ok(if n == 0 { None } else { Some(buf[..n].to_vec()) })
     }
 

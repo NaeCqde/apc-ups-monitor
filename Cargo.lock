@@ -76,6 +76,7 @@ dependencies = [
 name = "apc-ups-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "hidapi",
  "serde",
  "serde_json",

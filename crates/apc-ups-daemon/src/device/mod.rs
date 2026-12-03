@@ -103,6 +103,15 @@ struct State {
     first_connect: bool,
 }
 
+/// `APC_UPS_SLOW_MS`: log loop lateness/slow waits (diagnostics only).
+fn slow_limit() -> Option<u128> {
+    std::env::var("APC_UPS_SLOW_MS").ok().and_then(|v| v.trim().parse().ok()).filter(|v| *v > 0)
+}
+
+fn ts() -> String {
+    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
+}
+
 /// Run until a `None` request channel closes or `stop` is set.
 pub fn run(w: Worker, stop: Arc<AtomicBool>) {
     let now = Instant::now();
@@ -148,6 +157,13 @@ impl State {
     }
 
     fn tick(&mut self) {
+        let t_enter = Instant::now();
+        if self.ups.is_some() {
+            let late = t_enter.saturating_duration_since(self.next_interval);
+            if slow_limit().is_some_and(|l| late.as_millis() >= l) {
+                eprintln!("{} slow loop late {}ms", ts(), late.as_millis());
+            }
+        }
         let now = Instant::now();
         if self.ups.is_none() {
             if now >= self.next_retry {
@@ -163,7 +179,12 @@ impl State {
         let mut due = self.next_interval.min(self.next_poll).saturating_duration_since(now).as_millis() as u64;
         due = due.clamp(1, SLICE_MS);
         let mut force_poll = false;
+        let t_read = Instant::now();
         let read = self.ups.as_mut().map(|u| u.read_input(due as i32));
+        let read_ms = t_read.elapsed().as_millis().saturating_sub(u128::from(due));
+        if slow_limit().is_some_and(|l| read_ms >= l) {
+            eprintln!("{} slow input read overshoot {}ms (due {due}ms)", ts(), read_ms);
+        }
         match read {
             Some(Ok(Some(bytes))) => {
                 // The device repeats input reports periodically; only a changed one is news.

@@ -15,6 +15,7 @@ default = ["client"]
 client = []
 
 [dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 hidapi = "2.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
