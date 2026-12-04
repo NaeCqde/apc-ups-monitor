@@ -13,7 +13,7 @@ use apc_ups::client::{default_socket_path, Client};
 use apc_ups::Error;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Name of the scheduled task and of the `Run` value.
@@ -78,8 +78,13 @@ fn stop_daemon() -> Result<(), Error> {
     Err(err("the daemon is still running 10 s after the shutdown request"))
 }
 
-/// Launch the daemon now (detached; it keeps running after this program exits).
+/// Launch the daemon now, detached: no inherited console, so a caller's pipe (ssh, a script) is not held
+/// open by the daemon, and the daemon keeps running after this program exits. It logs to its own file.
 fn spawn_daemon() -> Result<(), Error> {
+    use std::os::windows::process::CommandExt;
+    // DETACHED_PROCESS (no console) | CREATE_NEW_PROCESS_GROUP (its own Ctrl+C group)
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     let bin = bin_path()?;
     if !bin.exists() {
         return Err(err(format!("{} not found; run `apc-ups-monitor daemon install`", bin.display())));
@@ -88,7 +93,13 @@ fn spawn_daemon() -> Result<(), Error> {
         println!("already running");
         return Ok(());
     }
-    Command::new(&bin).spawn().map_err(|e| err(format!("{}: {e}", bin.display())))?;
+    Command::new(&bin)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map_err(|e| err(format!("{}: {e}", bin.display())))?;
     for _ in 0..40 {
         if Client::connect(default_socket_path()).is_ok() {
             return Ok(());
