@@ -1,12 +1,13 @@
 name: ci
 
-# Every push and pull request builds both programs for every platform and uploads them. The `latest` release is updated by a
+# Every push and pull request builds the program for every platform and uploads it. The `latest` release is updated by a
 # push to main (its tag moves to the pushed commit; usually with the files that the pull request run built, see `reuse`); a
 # version tag (`git tag v0.1.0 && git push --tags`), or a run started by hand with a tag name, makes the release of that tag.
 # A pull request does not publish anything. Changes to documentation, the license and editor settings alone do not start it.
 #
-# The daemon talks to its clients over a Unix domain socket on macOS and Linux and over a named pipe on Windows; the
-# executables are built for Linux (static musl), macOS and Windows.
+# One program serves both ends: `apc-ups-monitor` is the CLI and the daemon (`daemon run`), so the release carries one file per
+# platform. The daemon talks to its clients over a Unix domain socket on macOS and Linux and over a named pipe on Windows; the
+# executable is built for Linux (static musl), macOS and Windows.
 on:
     push:
         branches: ["**"]
@@ -170,7 +171,7 @@ jobs:
               shell: bash
               run: cargo build --locked --release ${{ matrix.platform.target && format('--target {0}', matrix.platform.target) }}
 
-            # Run what was built: the help of both programs needs no device.
+            # Run what was built: the help needs no device.
             # `runner.os` is not available in a job-level `env`, so the extension is set per step; `shell: bash` is Git Bash on Windows.
             - name: Smoke test
               shell: bash

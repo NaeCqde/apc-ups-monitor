@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn plist_has_required_keys() {
-        let p = plist("/Users/x/.local/bin/apc-ups-monitor-daemon", "/Users/x/Library/Logs/apc-ups/apc-ups-monitor-daemon.log");
+        let p = plist("/Users/x/.local/bin/apc-ups-monitor", "/Users/x/Library/Logs/apc-ups/apc-ups-monitor-daemon.log");
         for needle in [
             "<string>quest.nae.apc-ups-monitor-daemon</string>",
             "<key>RunAtLoad</key>\n\t<true/>",
@@ -63,7 +63,7 @@ mod tests {
             "<key>StandardOutPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-ups-monitor-daemon.log</string>",
             "<key>StandardErrorPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-ups-monitor-daemon.log</string>",
             "<key>ProcessType</key>\n\t<string>Interactive</string>",
-            "<array>\n\t\t<string>/Users/x/.local/bin/apc-ups-monitor-daemon</string>\n\t\t<string>daemon</string>\n\t\t<string>run</string>\n\t</array>",
+            "<array>\n\t\t<string>/Users/x/.local/bin/apc-ups-monitor</string>\n\t\t<string>daemon</string>\n\t\t<string>run</string>\n\t</array>",
         ] {
             assert!(p.contains(needle), "missing {needle:?} in\n{p}");
         }

@@ -123,7 +123,7 @@ def default_socket_path():
 
 
 class Client:
-    """Talks to the apc-ups-monitor-daemon daemon over its Unix socket (newline-delimited JSON). Pure Python."""
+    """Talks to the apc-ups-monitor daemon (`apc-ups-monitor daemon run`) over its Unix socket (newline-delimited JSON). Pure Python."""
 
     def __init__(self, path=None):
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -131,7 +131,7 @@ class Client:
             self._sock.connect(path or default_socket_path())
         except OSError as e:
             self._sock.close()
-            raise ApcError(-12, f"cannot reach apc-ups-monitor-daemon: {e}")
+            raise ApcError(-12, f"cannot reach the apc-ups-monitor daemon: {e}")
         self._file = self._sock.makefile("rwb")
         self._id = 0
 
