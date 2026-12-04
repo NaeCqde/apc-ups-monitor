@@ -74,6 +74,57 @@ pub fn require_yes(yes: bool, what: &str) -> Result<(), Error> {
     }
 }
 
+/// Print the last `n` lines of a file, and with `follow` keep printing lines as they are appended
+/// (a small `tail`; Windows has no `tail.exe`, and a supervisor there writes the daemon's log itself).
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))] // `daemon logs` needs a service manager
+pub fn tail_file(path: &std::path::Path, n: usize, follow: bool) -> Result<(), Error> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::File::open(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+    let len = f.metadata().map_err(|e| Error::Io(e.to_string()))?.len();
+    // Read a window from the end; if it holds fewer than n newlines, read the whole file.
+    let mut window = (len as usize).min(n.saturating_mul(512).max(8192));
+    let mut text = String::new();
+    loop {
+        f.seek(SeekFrom::Start((len as usize).saturating_sub(window) as u64)).map_err(|e| Error::Io(e.to_string()))?;
+        text.clear();
+        f.read_to_string(&mut text).map_err(|e| Error::Io(e.to_string()))?;
+        let have = text.lines().count();
+        if have > n || window >= len as usize {
+            break;
+        }
+        window *= 2;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(n);
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for l in &lines[start..] {
+        let _ = writeln!(out, "{l}");
+    }
+    let _ = out.flush();
+    if !follow {
+        return Ok(());
+    }
+    // Follow: poll for appended bytes (portable; no notify crate).
+    let mut pos = len;
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = std::fs::metadata(path).map(|m| m.len()).unwrap_or(pos);
+        if now < pos {
+            pos = 0; // truncated or replaced
+        }
+        if now == pos {
+            continue;
+        }
+        f.seek(SeekFrom::Start(pos)).map_err(|e| Error::Io(e.to_string()))?;
+        let mut buf = String::new();
+        f.read_to_string(&mut buf).map_err(|e| Error::Io(e.to_string()))?;
+        pos = now;
+        let _ = out.write_all(buf.as_bytes());
+        let _ = out.flush();
+    }
+}
+
 pub fn show(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), String::from)
 }

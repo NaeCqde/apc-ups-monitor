@@ -110,6 +110,25 @@ fn rows(path: &std::path::Path) -> Vec<Vec<String>> {
     files.iter().flat_map(|f| std::fs::read_to_string(f).unwrap_or_default().lines().skip(1).map(apc_upsd::record::parse_csv_line).collect::<Vec<_>>()).collect()
 }
 
+
+/// Endpoint for one test: a socket file under the temporary directory, or (Windows, where a pipe has no
+/// file) a pipe name that is unique to this process and test.
+fn endpoint(dir: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        let _ = dir;
+        dir.join("run/d.sock")
+    }
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let _ = dir;
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        std::path::PathBuf::from(format!(r"\\.\pipe\apc-ups-monitor-test-{}-{n}", std::process::id()))
+    }
+}
+
 fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -117,7 +136,7 @@ fn today() -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_end_to_end() {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("run/d.sock");
+    let sock = endpoint(dir.path());
     let cfg = dir.path().join("config.toml");
     let rec = dir.path().join("logs/records");
     std::fs::write(&cfg, format!("[record]\nmode = \"event\"\ninterval_s = 0.2\nevent_poll_ms = 20\ndir = \"{}\"\n", dir.path().join("logs").display())).unwrap();
@@ -137,9 +156,13 @@ async fn daemon_end_to_end() {
     .await
     .unwrap();
 
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(std::fs::metadata(sock.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    // The socket file is the user's alone; a pipe has no file to look at.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(sock.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 
     let mut c = Client::connect(&sock).unwrap();
     let ping = wait_for("device", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(true)));
@@ -206,7 +229,8 @@ async fn daemon_end_to_end() {
 
     drop(c);
     daemon.stop().await;
-    assert!(!sock.exists());
+    #[cfg(unix)]
+    assert!(!sock.exists(), "the socket file is removed on stop");
     let all = rows(&rec);
     assert_eq!(all.first().unwrap()[1], "event:daemon_start");
     assert_eq!(all.last().unwrap()[1], "event:daemon_stop");
@@ -224,7 +248,7 @@ struct Rig {
 
 async fn rig(extra: &str) -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("run/d.sock");
+    let sock = endpoint(dir.path());
     let cfg = dir.path().join("config.toml");
     let rec = dir.path().join("logs/records");
     std::fs::write(&cfg, format!("[record]\nmode = \"off\"\ninterval_s = 0.1\nevent_poll_ms = 20\ndir = \"{}\"\n{extra}", dir.path().join("logs").display())).unwrap();
@@ -354,7 +378,7 @@ async fn legacy_config_and_files_are_migrated_at_start() {
     let cfg = dir.path().join("config.toml");
     std::fs::write(&cfg, format!("[record]\nmode = \"off\"\npath = \"{}/records.csv\"\n[daemon]\nrotate_max_mb = 5\nrotate_daily = true\n", logs.display())).unwrap();
     let hw = hw();
-    let sock = dir.path().join("run/d.sock");
+    let sock = endpoint(dir.path());
     let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg, factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))), writer_capacity: 0 }).await.unwrap();
     let mut c = Client::connect(&sock).unwrap();
     wait_for("device", || c.call("ping", Value::Null).ok().filter(|p| p["device_connected"] == json!(true)));
@@ -372,7 +396,7 @@ async fn legacy_config_and_files_are_migrated_at_start() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn buffered_rows_survive_and_stop_flushes() {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("run/d.sock");
+    let sock = endpoint(dir.path());
     let cfg = dir.path().join("config.toml");
     let logs = dir.path().join("logs");
     std::fs::write(

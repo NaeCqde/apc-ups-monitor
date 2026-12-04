@@ -1,23 +1,21 @@
-//! Unix socket server (tokio) and daemon lifecycle.
+//! Local IPC server (tokio) and daemon lifecycle.
 //!
 //! One accept task, one task per client. The HID device lives on its own std thread
 //! (see [`crate::device`]); tasks reach it through an mpsc channel and get the answer on a oneshot.
 
 use crate::config::Config;
 use crate::device::{self, Factory, Message, Request, Shared, Worker};
+use crate::ipc::{self, Listener};
 use crate::protocol::{err_response, ok_response, parse_request, ApiError, Command};
 use crate::record::{self, RecordSink, WriterConfig};
 use crate::{log, log_warn};
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::unix::OwnedWriteHalf;
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
@@ -28,7 +26,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Daemon settings.
 pub struct Options {
-    /// Socket path.
+    /// Endpoint: the socket path, or the pipe name on Windows.
     pub socket: PathBuf,
     /// Config file (loaded or created).
     pub config_path: PathBuf,
@@ -46,8 +44,8 @@ fn writer_config(cfg: &Config) -> WriterConfig {
 pub struct Daemon {
     stop: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<Request>,
-    socket: PathBuf,
     shutdown: watch::Sender<bool>,
+    stop_request: watch::Sender<bool>,
     device: JoinHandle<()>,
     accept: tokio::task::JoinHandle<()>,
     sink: RecordSink,
@@ -60,19 +58,8 @@ impl Daemon {
         let cfg = Config::load_or_create(&opts.config_path)?;
         crate::set_log_level(cfg.daemon.log_level);
         let sock = opts.socket;
-        if let Some(dir) = sock.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        if sock.exists() {
-            if UnixStream::connect(&sock).await.is_ok() {
-                return Err(format!("another apc-ups-monitor-daemon is already listening on {}", sock.display()));
-            }
-            std::fs::remove_file(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
-        }
-        let listener = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
-        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-        log(&format!("listening on {}", sock.display()));
+        let listener = Listener::bind(&sock).await?;
+        log(&format!("listening on {}", listener.describe()));
 
         let stop = Arc::new(AtomicBool::new(false));
         let (sink, sink_rx) = if opts.writer_capacity > 0 {
@@ -87,8 +74,15 @@ impl Daemon {
         let st = stop.clone();
         let device = std::thread::Builder::new().name("device".into()).spawn(move || device::run(worker, st)).map_err(|e| e.to_string())?;
         let (shutdown, shutdown_rx) = watch::channel(false);
-        let accept = tokio::spawn(accept_loop(listener, tx.clone(), shared, shutdown_rx));
-        Ok(Daemon { stop, tx, socket: sock, shutdown, device, accept, sink, writer })
+        // Set by a client's `shutdown` request; the main loop watches it the way it watches SIGTERM.
+        let (stop_request, _) = watch::channel(false);
+        let accept = tokio::spawn(accept_loop(listener, tx.clone(), shared, shutdown_rx, stop_request.clone()));
+        Ok(Daemon { stop, tx, shutdown, stop_request, device, accept, sink, writer })
+    }
+
+    /// A receiver that fires when a client asks the daemon to shut down (`shutdown` request).
+    pub fn stop_requested(&self) -> watch::Receiver<bool> {
+        self.stop_request.subscribe()
     }
 
     /// Re-read config.toml and apply it (what SIGHUP does).
@@ -115,20 +109,19 @@ impl Daemon {
             log_warn(&format!("record writer did not finish cleanly: {e}"));
         }
         let _ = self.writer.await;
-        let _ = std::fs::remove_file(&self.socket);
         log("stopped");
     }
 }
 
-async fn accept_loop(listener: UnixListener, dev: mpsc::UnboundedSender<Request>, shared: Arc<Shared>, mut shutdown: watch::Receiver<bool>) {
+async fn accept_loop(mut listener: Listener, dev: mpsc::UnboundedSender<Request>, shared: Arc<Shared>, mut shutdown: watch::Receiver<bool>, stop: watch::Sender<bool>) {
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
             Some(_) = clients.join_next(), if !clients.is_empty() => {}
             r = listener.accept() => match r {
-                Ok((conn, _)) => {
-                    clients.spawn(serve(conn, dev.clone(), shared.clone()));
+                Ok(conn) => {
+                    clients.spawn(serve(conn, dev.clone(), shared.clone(), stop.clone()));
                 }
                 Err(e) => {
                     log_warn(&format!("accept failed: {e}"));
@@ -138,9 +131,11 @@ async fn accept_loop(listener: UnixListener, dev: mpsc::UnboundedSender<Request>
         }
     }
     clients.shutdown().await;
+    // Removes the socket file (a pipe has nothing to remove).
+    listener.release();
 }
 
-async fn send(w: &mut OwnedWriteHalf, line: &str) -> bool {
+async fn send<W: AsyncWriteExt + Unpin>(w: &mut W, line: &str) -> bool {
     let mut buf = Vec::with_capacity(line.len() + 1);
     buf.extend_from_slice(line.as_bytes());
     buf.push(b'\n');
@@ -174,8 +169,8 @@ impl Drop for SubGuard {
     }
 }
 
-async fn serve(conn: UnixStream, dev: mpsc::UnboundedSender<Request>, shared: Arc<Shared>) {
-    let (rd, mut out) = conn.into_split();
+async fn serve(conn: ipc::Conn, dev: mpsc::UnboundedSender<Request>, shared: Arc<Shared>, stop: watch::Sender<bool>) {
+    let (rd, mut out) = ipc::split(conn);
     let mut reader = BufReader::new(rd);
     let mut line = String::new();
     loop {
@@ -210,6 +205,12 @@ async fn serve(conn: UnixStream, dev: mpsc::UnboundedSender<Request>, shared: Ar
                 if !send(&mut out, &ok_response(&id, r)).await {
                     return;
                 }
+            }
+            Command::Shutdown => {
+                // Answer first, then stop: the client may be gone by the time the daemon exits.
+                let _ = send(&mut out, &ok_response(&id, json!({"stopping": true}))).await;
+                let _ = stop.send(true);
+                return;
             }
             Command::Subscribe { events, snapshots } => {
                 let mut rx = shared.bus.subscribe();

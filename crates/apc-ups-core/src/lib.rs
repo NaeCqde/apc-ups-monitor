@@ -4,7 +4,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
-#[cfg(all(feature = "client", unix))]
+#[cfg(feature = "client")]
 pub mod client;
 pub mod descriptor;
 pub mod error;

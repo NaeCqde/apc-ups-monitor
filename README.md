@@ -2,6 +2,8 @@
 
 Rust library, CLI, C ABI and Python binding for APC USB UPS devices that speak the
 generic **HID Power Device** class. Developed against an *APC RS 1200S* (BR1200S, USB `051d:0002`) on macOS.
+Runs on macOS, Linux and Windows: the device side is hidapi everywhere, and the daemon reaches its clients over a
+Unix domain socket (macOS, Linux) or a named pipe (Windows).
 
 The repository and directory are named `apc-ups-monitor`; the crates and the binaries keep the
 short name: library `apc_ups`, CLI `apc-ups-monitor`, daemon `apc-ups-monitor-daemon`.
@@ -52,7 +54,8 @@ There is no raw report write anywhere in the API.
 
 ## Daemon
 
-macOS lets only one process open the UPS. `apc-ups-monitor-daemon` is that process; the CLI and the bindings talk to it over a Unix socket.
+macOS lets only one process open the UPS. `apc-ups-monitor-daemon` is that process; the CLI and the bindings talk to it over a
+local endpoint: a Unix domain socket on macOS and Linux, a named pipe on Windows.
 
 ```
 apc-ups-monitor / python Client / C client ──socket──> apc-ups-monitor-daemon (tokio tasks) ──mpsc/oneshot──> device thread (owns Ups) ── USB HID
@@ -64,9 +67,10 @@ apc-ups-monitor / python Client / C client ──socket──> apc-ups-monitor-d
 - **Device thread**: one dedicated `std::thread` owns the `Ups` (hidapi is blocking, so no `spawn_blocking` per call) and all pacing that needs the bus
   (event poll, interval snapshots, reconnect retry every `daemon.reconnect_s`). It **never touches a file**: a row/event is a timestamped message pushed into the
   record sink (`record::sink`, `try_send` only, never blocks). Requests meanwhile answer `{"code":"no_device"}` while unplugged.
-- **Async (tokio, `current_thread` runtime)**: the Unix socket server (`UnixListener`, one task per client, newline-delimited JSON with a 1 MiB line limit, 10 s write timeout, 60 s reply timeout),
+- **Async (tokio, `current_thread` runtime)**: the socket server (`ipc::Listener`: `UnixListener` on macOS and Linux, a named pipe on Windows; one task per client, newline-delimited JSON with a 1 MiB line limit, 10 s write timeout, 60 s reply timeout),
   request -> device replies (`mpsc` to the device thread, `oneshot` back), the subscribe stream (`broadcast` channel; the device thread skips snapshots/events nobody subscribed to),
-  the **recording writer** (one task; owns the CSV files via `tokio::fs`, drains the sink) and signals (`tokio::signal::unix`: SIGTERM/SIGINT = graceful shutdown, SIGHUP = config reload).
+  the **recording writer** (one task; owns the CSV files via `tokio::fs`, drains the sink) and signals (SIGTERM/SIGINT = graceful shutdown, SIGHUP = config reload on Unix; Ctrl+C or the
+  `shutdown` request on Windows, where a config change is applied with `config reload`).
   Shutdown: close clients, device thread pushes the `daemon_stop` row and exits (joined via `spawn_blocking`), the writer is sent `Stop`, flushes and syncs, replies (10 s timeout, an error is logged), socket removed, exit 0.
   Capture is decoupled from disk: a slow or blocked fsync (measured 1-5.6 s under CPU load) costs memory, not rows or timestamps.
   `current_thread` was chosen because the runtime only serves a handful of local clients and signals and does nothing CPU-heavy; the blocking HID work is on its own thread anyway, so more workers would add nothing.
@@ -74,7 +78,9 @@ apc-ups-monitor / python Client / C client ──socket──> apc-ups-monitor-d
 - **Source layout** (`crates/apc-ups-daemon/src`): `main.rs` (args, signals), `server.rs` (socket + lifecycle), `device/` (`mod.rs` thread + loop, `connect.rs` reconnect/loss/finish, `poll.rs` status poll + event glue + recording,
   `commands.rs` request execution, `settings.rs` live config), `config/`, `events.rs`, `record/` (`sink.rs` buffer + counters, `writer_async.rs` the writer + fsync policy,
   `policy.rs` batching decision, `daily.rs` one file per date, `migrate.rs`), `protocol.rs`.
-- **Socket**: `$APC_UPS_SOCKET` or `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock` (dir 0700, socket 0600).
+- **Endpoint** (`ipc.rs`): `$APC_UPS_SOCKET`, else `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock` on macOS
+  and Linux (dir 0700, socket 0600), or the pipe `\\.\pipe\apc-ups-monitor-daemon-<user>` on Windows (`first_pipe_instance`,
+  one waiting instance is always ready; the pipe is per user and accepts local clients only).
   Config: `$APC_UPS_CONFIG` or `~/Library/Application Support/apc-ups/config.toml` (created with defaults). `apc-ups-monitor-daemon --socket P --config P` overrides both.
 - **Protocol**: newline-delimited JSON, `{"id":1,"cmd":"..",..}` -> `{"id":1,"ok":true,"result":..}` or
   `{"id":1,"ok":false,"error":{"code","message"}}`. Commands: `ping`, `snapshot`, `set {name,value}`, `self_test {deep}`, `beep {mode: on|off|mute}` (addition),
@@ -153,12 +159,17 @@ voltage_delta_v = 2.0
   `event:device_reconnected`.
 - `apc-ups-monitor events [--follow]` prints the last rows of the newest events file and then live events.
 
-### launchd
+### launchd (macOS) / Scheduled Task (Windows)
 
 `apc-ups-monitor daemon install` copies `apc-ups-monitor-daemon` (next to the `apc-ups-monitor` binary) to `~/.local/bin/apc-ups-monitor-daemon`, signs it with the `gh-updater local signing` identity if it exists
 (never ad-hoc), writes `~/Library/LaunchAgents/quest.nae.apc-ups-monitor-daemon.plist` (RunAtLoad, KeepAlive, ThrottleInterval 5, logs to `~/Library/Logs/apc-ups/apc-ups-monitor-daemon.log`)
 and runs `launchctl bootstrap gui/<uid>` (after a `bootout` if loaded). Also `uninstall` (keeps logs and config), `start`, `stop` (= bootout, so KeepAlive does not respawn),
 `status` (launchd state + ping) and `logs [-n N] [--follow]`.
+
+On Windows the same commands copy the program to `%LOCALAPPDATA%\apc-ups\bin\apc-ups-monitor-daemon.exe` and register it at logon as the Scheduled Task
+`apc-ups-monitor-daemon` (`schtasks /SC ONLOGON`); without administrator rights that is refused, so the per-user `Run` key is used instead (`HKCU\...\CurrentVersion\Run`).
+Neither restarts a crashed daemon, and a task cannot be started on demand without elevation, so `start` launches the program directly and `stop` sends the daemon
+`shutdown` over the pipe. The daemon writes its own log to `%LOCALAPPDATA%\apc-ups\logs\apc-ups-monitor-daemon.log` (`logs` reads it).
 
 ### Finding: HID input reports on the RS 1200S
 
@@ -174,7 +185,10 @@ The descriptor declares 20 Input fields (reports 0x06, 0x0c, 0x16 on this unit).
 ### Not done / limits of the daemon
 
 - Not tested on the real UPS: any write path, a real unplug/replug, a real power failure (mock only).
-- `daemon install` was not run (maintainer does it). plist generation is unit-tested only.
+- `daemon install` was not run for Windows on real hardware in the tests; the pipe, the pipe server and the CLI over the pipe are covered by `crates/apc-ups-daemon/tests/mock_daemon.rs`
+  (on Windows: no logon task is created, the daemon is started directly).
+- On Windows the environment was also the open question of which device interface is used; the backend is hidapi everywhere, so it is the same code path as macOS.
+- Nothing supervises the daemon on Windows (no KeepAlive equivalent without elevation).
 - Event detection and interval snapshots share the device thread, so a ~0.1 s full snapshot can delay a status poll by that much.
 
 ## C and Python

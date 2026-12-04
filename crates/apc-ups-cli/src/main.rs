@@ -3,6 +3,7 @@
 mod commands;
 mod common;
 mod daemon_cmd;
+#[cfg(target_os = "macos")]
 mod launchd;
 
 use apc_ups::Error;
@@ -51,7 +52,7 @@ enum Cmd {
         #[command(subcommand)]
         action: ConfigCmd,
     },
-    /// Install and control the launchd service for `apc-ups-monitor-daemon`
+    /// Install and control the service (launchd on macOS, a logon task on Windows) for `apc-ups-monitor-daemon`
     Daemon {
         #[command(subcommand)]
         action: daemon_cmd::DaemonCmd,
