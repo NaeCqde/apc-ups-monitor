@@ -171,7 +171,7 @@ On Windows the same commands copy the program to `%LOCALAPPDATA%\apc-ups\bin\apc
 Neither restarts a crashed daemon, and a task cannot be started on demand without elevation, so `start` launches the program directly and `stop` sends the daemon
 `shutdown` over the pipe. The daemon writes its own log to `%LOCALAPPDATA%\apc-ups\logs\apc-ups-monitor-daemon.log` (`logs` reads it).
 
-An older release's `daemon install` left the copy under the old name (`~/.local/bin/apc-ups-monitor-daemon`, `apc-ups-monitor-daemon.exe`); nothing runs it any more, `install` only points it out so it can be deleted.
+An older release's `daemon install` left the copy under the old name (`~/.local/bin/apc-ups-monitor-daemon`, `apc-ups-monitor-daemon.exe`); nothing runs it any more, so it can be deleted.
 
 ### Finding: HID input reports on the RS 1200S
 
