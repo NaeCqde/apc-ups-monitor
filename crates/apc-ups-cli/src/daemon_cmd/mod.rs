@@ -1,4 +1,4 @@
-//! `apc-ups-monitor daemon ...`: the service manager in front of `apc-ups-monitor-daemon`.
+//! `apc-ups-monitor daemon ...`: the service manager in front of `apc-ups-monitor daemon run`.
 //!
 //! macOS runs the daemon as a per-user LaunchAgent, Windows as a per-user Scheduled Task (see
 //! [`windows`]); other Unix systems have no support yet and say so.
@@ -13,7 +13,7 @@ mod windows;
 
 #[derive(Subcommand)]
 pub enum DaemonCmd {
-    /// Copy apc-ups-monitor-daemon next to the user's programs and register it at logon
+    /// Copy this program next to the user's programs and register `daemon run` at logon
     Install,
     /// Unregister the service (logs and config stay)
     Uninstall,
@@ -46,6 +46,6 @@ pub fn run(cmd: DaemonCmd) -> Result<(), Error> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = cmd;
-        Err(Error::Io("`daemon` manages a launchd service on macOS and a Scheduled Task on Windows; on other systems run apc-ups-monitor-daemon from your own supervisor (systemd) instead".into()))
+        Err(Error::Io("`daemon` manages a launchd service on macOS and a Scheduled Task on Windows; on other systems run `apc-ups-monitor daemon run` from your own supervisor (systemd) instead".into()))
     }
 }

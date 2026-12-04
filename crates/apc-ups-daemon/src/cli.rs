@@ -1,12 +1,13 @@
-//! `apc-ups-monitor-daemon` binary.
+//! Daemon entry point, reached with `apc-ups-monitor daemon run`.
 
 use apc_ups::Ups;
-use apc_upsd::config::{default_config_path, expand_tilde, Config};
-use apc_upsd::server::{Daemon, Options};
-use apc_upsd::log;
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+use crate::config::{default_config_path, expand_tilde, Config};
+use crate::log;
+use crate::server::{Daemon, Options};
 
 /// Why the main loop woke up.
 enum Wake {
@@ -59,7 +60,7 @@ impl Signals {
 }
 
 #[derive(Parser)]
-#[command(name = "apc-ups-monitor-daemon", version, about = "Daemon that owns the APC USB UPS, serves a local socket and records state")]
+#[command(name = "apc-ups-monitor daemon run", version, about = "Daemon that owns the APC USB UPS, serves a local socket and records state")]
 struct Args {
     /// Endpoint of the daemon (default: $APC_UPS_SOCKET, else the socket path of the platform)
     #[arg(long)]
@@ -69,11 +70,25 @@ struct Args {
     config: Option<PathBuf>,
 }
 
-/// One thread is enough: the runtime only serves a few local clients and signals;
+/// Run the daemon. One thread is enough: the runtime only serves a few local clients and signals;
 /// all blocking HID work is on the dedicated device thread.
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    let args = Args::parse();
+pub fn run_from<I: IntoIterator<Item = std::ffi::OsString>>(cli: I) -> ExitCode {
+    let matches = Args::command().bin_name("apc-ups-monitor daemon run").get_matches_from(cli);
+    let args = match Args::from_arg_matches(&matches) {
+        Ok(args) => args,
+        Err(e) => e.exit(),
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("apc-ups-monitor daemon run: no runtime: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    runtime.block_on(run(args))
+}
+
+async fn run(args: Args) -> ExitCode {
     let mut signals = match Signals::new() {
         Ok(s) => s,
         Err(e) => {
@@ -94,7 +109,7 @@ async fn main() -> ExitCode {
     let daemon = match Daemon::start(opts).await {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("apc-ups-monitor-daemon: {e}");
+            eprintln!("apc-ups-monitor daemon run: {e}");
             return ExitCode::from(1);
         }
     };

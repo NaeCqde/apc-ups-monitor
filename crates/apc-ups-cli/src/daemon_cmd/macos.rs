@@ -59,7 +59,7 @@ fn bootout() -> Result<(), Error> {
         }
         if let Some(pid) = pid {
             wait_pid_gone(pid, Duration::from_secs(15), Duration::from_millis(50))
-                .map_err(|()| err(format!("apc-ups-monitor-daemon (pid {pid}) is still running 15 s after bootout; it did not shut down, not killing it")))?;
+                .map_err(|()| err(format!("the daemon (pid {pid}) is still running 15 s after bootout; it did not shut down, not killing it")))?;
         }
     }
     Ok(())
@@ -108,11 +108,7 @@ fn sign(bin: &std::path::Path) -> Result<(), Error> {
 }
 
 fn install() -> Result<(), Error> {
-    let exe = std::env::current_exe().map_err(|e| err(e.to_string()))?;
-    let src = exe.with_file_name("apc-ups-monitor-daemon");
-    if !src.exists() {
-        return Err(err(format!("{} not found; build it with `cargo build --release`", src.display())));
-    }
+    let src = std::env::current_exe().map_err(|e| err(e.to_string()))?;
     let bin = bin_path()?;
     let dir = bin.parent().ok_or_else(|| err("bad path"))?;
     std::fs::create_dir_all(dir).map_err(|e| err(format!("{}: {e}", dir.display())))?;

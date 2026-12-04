@@ -14,7 +14,7 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(name = "apc-ups-monitor", version, about = "Read and control APC USB UPS devices")]
 struct Cli {
-    /// Talk to the USB device directly instead of through `apc-ups-monitor-daemon` (the device is exclusive: stop the daemon first)
+    /// Talk to the USB device directly instead of through the daemon (the device is exclusive: stop the daemon first)
     #[arg(long, global = true)]
     direct: bool,
     #[command(subcommand)]
@@ -52,7 +52,7 @@ enum Cmd {
         #[command(subcommand)]
         action: ConfigCmd,
     },
-    /// Install and control the service (launchd on macOS, a logon task on Windows) for `apc-ups-monitor-daemon`
+    /// Install and control the service (launchd on macOS, a logon task on Windows) that runs `daemon run`
     Daemon {
         #[command(subcommand)]
         action: daemon_cmd::DaemonCmd,
@@ -175,7 +175,23 @@ fn run(cli: Cli) -> Result<(), Error> {
     }
 }
 
+/// `apc-ups-monitor daemon run [...]` is the resident mode of this same binary, started by the OS service.
+/// It is taken before clap runs, so the daemon parses its own options and everything else stays here.
+fn run_daemon() -> Option<ExitCode> {
+    let mut args = std::env::args_os();
+    let argv0 = args.next().unwrap_or_else(|| std::ffi::OsString::from("apc-ups-monitor"));
+    let rest: Vec<std::ffi::OsString> = args.collect();
+    let is = |i: usize, s: &str| rest.get(i).and_then(|a| a.to_str()) == Some(s);
+    if !(is(0, "daemon") && is(1, "run")) {
+        return None;
+    }
+    Some(apc_upsd::cli::run_from(std::iter::once(argv0).chain(rest.into_iter().skip(2))))
+}
+
 fn main() -> ExitCode {
+    if let Some(code) = run_daemon() {
+        return code;
+    }
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -52,8 +52,8 @@ concurrency:
 
 env:
     RUST_BACKTRACE: 1
-    # both programs of the workspace, as the executables are called
-    PROGRAMS: apc-ups-monitor apc-ups-monitor-daemon
+    # the executable, as the binary of the CLI crate is called (the daemon runs as `daemon run`)
+    PROGRAMS: apc-ups-monitor
 
 jobs:
     # A push to main is, as a rule, the merge of a pull request that has already been built. When the tree of the merged commit is

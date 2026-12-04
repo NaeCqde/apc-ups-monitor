@@ -9,6 +9,8 @@ fn xml_escape(s: &str) -> String {
 
 /// The LaunchAgent plist text.
 ///
+/// The arguments after the program select the daemon mode of the same binary (`daemon run`).
+///
 /// `ProcessType` is `Interactive`: measured 2026-12-03, with `Background` the HID reads of a loaded machine were
 /// starved (feature reads of 330-900 ms, loop late 2.5 s, 42 of 75 expected rows recorded); with `Interactive` the
 /// same load recorded all 75 rows and nothing was slow. The UPS poll needs to keep its pace, so it must not be
@@ -25,6 +27,8 @@ pub fn plist(binary: &str, log_path: &str) -> String {
 	<key>ProgramArguments</key>
 	<array>
 		<string>{b}</string>
+		<string>daemon</string>
+		<string>run</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -59,7 +63,7 @@ mod tests {
             "<key>StandardOutPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-ups-monitor-daemon.log</string>",
             "<key>StandardErrorPath</key>\n\t<string>/Users/x/Library/Logs/apc-ups/apc-ups-monitor-daemon.log</string>",
             "<key>ProcessType</key>\n\t<string>Interactive</string>",
-            "<array>\n\t\t<string>/Users/x/.local/bin/apc-ups-monitor-daemon</string>\n\t</array>",
+            "<array>\n\t\t<string>/Users/x/.local/bin/apc-ups-monitor-daemon</string>\n\t\t<string>daemon</string>\n\t\t<string>run</string>\n\t</array>",
         ] {
             assert!(p.contains(needle), "missing {needle:?} in\n{p}");
         }
