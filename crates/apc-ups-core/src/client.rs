@@ -1,4 +1,4 @@
-//! Client for the `apc-ups-monitor-daemon` daemon: newline-delimited JSON over a Unix domain socket
+//! Client for the daemon (`apc-ups-monitor daemon run`): newline-delimited JSON over a Unix domain socket
 //! (macOS, Linux) or over a named pipe (Windows). Both transports behave like a duplex stream, so the
 //! same blocking reader/writer loop serves both.
 

@@ -148,7 +148,7 @@ pub struct ApcClient {
     client: crate::client::Client,
 }
 
-/// Connect to the `apc-ups-monitor-daemon` daemon. `socket_path` may be NULL (= `$APC_UPS_SOCKET` or the default path).
+/// Connect to the daemon (`apc-ups-monitor daemon run`). `socket_path` may be NULL (= `$APC_UPS_SOCKET` or the default path).
 ///
 /// # Safety
 /// `socket_path` is NULL or a NUL-terminated UTF-8 string; `out` is a valid pointer.

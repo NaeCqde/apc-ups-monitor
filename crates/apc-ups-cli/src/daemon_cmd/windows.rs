@@ -24,8 +24,9 @@ fn bin_dir() -> Result<PathBuf, Error> {
     Ok(PathBuf::from(local).join("apc-ups").join("bin"))
 }
 
+/// The installed copy of this program (`daemon run` selects the daemon inside it).
 fn bin_path() -> Result<PathBuf, Error> {
-    Ok(bin_dir()?.join("apc-ups-monitor-daemon.exe"))
+    Ok(bin_dir()?.join("apc-ups-monitor.exe"))
 }
 
 /// The daemon's log (the daemon appends to it itself, see `apc_upsd::log`).
@@ -165,6 +166,11 @@ fn install() -> Result<(), Error> {
             )));
         }
         println!("registered the logon entry {TASK} for {} (no administrator rights: the task was denied)", bin.display());
+    }
+    // A daemon installed by an older release sits next to it under the old name; nothing runs it any more.
+    let old = bin_dir()?.join("apc-ups-monitor-daemon.exe");
+    if old.exists() {
+        println!("note: {} is from an older release and is no longer used; delete it", old.display());
     }
     spawn_daemon()?;
     println!("{}", ping());

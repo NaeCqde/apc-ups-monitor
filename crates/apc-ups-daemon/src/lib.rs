@@ -1,5 +1,5 @@
-//! `apc-ups-monitor-daemon`: owns the UPS HID device on one thread, serves a local socket (a named pipe
-//! on Windows), and records the state. The same code is reached as `apc-ups-monitor daemon run`.
+//! `apc-ups-monitor daemon run`: owns the UPS HID device on one thread, serves a local socket (a named pipe
+//! on Windows), and records the state. It is this program's resident mode, not a separate binary.
 #![deny(unsafe_code)]
 
 pub mod cli;

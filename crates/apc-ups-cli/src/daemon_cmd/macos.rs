@@ -25,8 +25,9 @@ fn log_path() -> Result<PathBuf, Error> {
     Ok(home()?.join("Library/Logs/apc-ups/apc-ups-monitor-daemon.log"))
 }
 
+/// The installed copy of this program (`daemon run` selects the daemon inside it).
 fn bin_path() -> Result<PathBuf, Error> {
-    Ok(home()?.join(".local/bin/apc-ups-monitor-daemon"))
+    Ok(home()?.join(".local/bin/apc-ups-monitor"))
 }
 
 fn domain() -> Result<String, Error> {
@@ -125,6 +126,11 @@ fn install() -> Result<(), Error> {
     std::fs::write(&pl, plist(&bin.to_string_lossy(), &log.to_string_lossy())).map_err(|e| err(format!("{}: {e}", pl.display())))?;
     bootstrap()?;
     println!("installed {} and loaded {LABEL}", bin.display());
+    // A daemon installed by an older release sits next to it under the old name; nothing runs it any more.
+    let old = dir.join("apc-ups-monitor-daemon");
+    if old.exists() {
+        println!("note: {} is from an older release and is no longer used; delete it", old.display());
+    }
     Ok(())
 }
 

@@ -11,7 +11,7 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 
 [features]
 default = ["client"]
-# Unix socket client for the apc-ups-monitor-daemon daemon (std only).
+# Unix socket client for the daemon (std only).
 client = []
 
 [dependencies]

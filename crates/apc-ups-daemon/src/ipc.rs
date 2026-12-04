@@ -45,7 +45,7 @@ mod uds {
             }
             if path.exists() {
                 if UnixStream::connect(path).await.is_ok() {
-                    return Err(format!("another apc-ups-monitor-daemon is already listening on {}", path.display()));
+                    return Err(format!("another daemon is already listening on {}", path.display()));
                 }
                 std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
             }
@@ -113,7 +113,7 @@ mod pipe {
             // how a second daemon is kept out.
             let pending = options(true).create(&name).map_err(|e| {
                 if e.kind() == io::ErrorKind::PermissionDenied {
-                    format!("another apc-ups-monitor-daemon is already listening on {name}")
+                    format!("another daemon is already listening on {name}")
                 } else {
                     format!("{name}: {e}")
                 }

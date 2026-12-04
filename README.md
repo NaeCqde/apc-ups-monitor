@@ -161,15 +161,17 @@ voltage_delta_v = 2.0
 
 ### launchd (macOS) / Scheduled Task (Windows)
 
-`apc-ups-monitor daemon install` copies the running program (`apc-ups-monitor`) to `~/.local/bin/apc-ups-monitor-daemon`, signs it with the `gh-updater local signing` identity if it exists
+`apc-ups-monitor daemon install` copies the running program (`apc-ups-monitor`) to `~/.local/bin/apc-ups-monitor`, signs it with the `gh-updater local signing` identity if it exists
 (never ad-hoc), writes `~/Library/LaunchAgents/quest.nae.apc-ups-monitor-daemon.plist` (ProgramArguments = the installed file then `daemon run`; RunAtLoad, KeepAlive, ThrottleInterval 5, logs to `~/Library/Logs/apc-ups/apc-ups-monitor-daemon.log`)
 and runs `launchctl bootstrap gui/<uid>` (after a `bootout` if loaded). Also `uninstall` (keeps logs and config), `start`, `stop` (= bootout, so KeepAlive does not respawn),
 `status` (launchd state + ping) and `logs [-n N] [--follow]`.
 
-On Windows the same commands copy the program to `%LOCALAPPDATA%\apc-ups\bin\apc-ups-monitor-daemon.exe` and register it at logon as the Scheduled Task
+On Windows the same commands copy the program to `%LOCALAPPDATA%\apc-ups\bin\apc-ups-monitor.exe` and register it at logon as the Scheduled Task
 `apc-ups-monitor-daemon` (`schtasks /SC ONLOGON`, the action being `<installed exe> daemon run`); without administrator rights that is refused, so the per-user `Run` key is used instead (`HKCU\...\CurrentVersion\Run`).
 Neither restarts a crashed daemon, and a task cannot be started on demand without elevation, so `start` launches the program directly and `stop` sends the daemon
 `shutdown` over the pipe. The daemon writes its own log to `%LOCALAPPDATA%\apc-ups\logs\apc-ups-monitor-daemon.log` (`logs` reads it).
+
+An older release's `daemon install` left the copy under the old name (`~/.local/bin/apc-ups-monitor-daemon`, `apc-ups-monitor-daemon.exe`); nothing runs it any more, `install` only points it out so it can be deleted.
 
 ### Finding: HID input reports on the RS 1200S
 
