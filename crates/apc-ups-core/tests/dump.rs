@@ -221,6 +221,71 @@ fn disconnect_is_recoverable_error() {
 }
 
 #[test]
+fn write_waits_for_the_device_to_apply_it() {
+    use std::cell::Cell;
+
+    /// Like the real device: a Set is invisible for `lag` reads afterwards (an RS 1200S needs up to ~100 ms),
+    /// and a report whose last byte is `ignore` is refused, so the old value stays.
+    struct Lagging {
+        reports: Reports,
+        writes: Writes,
+        lag: u32,
+        ignore: Option<u8>,
+        pending: RefCell<Option<Vec<u8>>>,
+        left: Cell<u32>,
+    }
+    impl Transport for Lagging {
+        fn report_descriptor(&self) -> apc_ups::Result<Vec<u8>> {
+            Ok(hex(&desc_hex()))
+        }
+        fn get_feature_report(&self, id: u8, _len: usize) -> apc_ups::Result<Vec<u8>> {
+            if self.left.get() > 0 {
+                self.left.set(self.left.get() - 1);
+            } else if let Some(data) = self.pending.borrow_mut().take() {
+                self.reports.borrow_mut().insert(data[0], data);
+            }
+            self.reports.borrow().get(&id).cloned().ok_or_else(|| Error::Hid("no such report".into()))
+        }
+        fn send_feature_report(&self, data: &[u8]) -> apc_ups::Result<()> {
+            self.writes.borrow_mut().push(data.to_vec());
+            if self.ignore.is_none_or(|b| data.last() != Some(&b)) {
+                *self.pending.borrow_mut() = Some(data.to_vec());
+                self.left.set(self.lag);
+            }
+            Ok(())
+        }
+        fn get_string(&self, index: u32) -> apc_ups::Result<Option<String>> {
+            Ok(Some(format!("string{index}")))
+        }
+    }
+
+    let reports: Reports = Rc::default();
+    for l in DUMP.lines().filter(|l| l.starts_with("FEAT ")) {
+        let (id, bytes) = l[5..].split_once(':').unwrap();
+        reports.borrow_mut().insert(u8::from_str_radix(id, 16).unwrap(), hex(bytes));
+    }
+    let writes: Writes = Rc::default();
+    let mut ups = Ups::with_transport(Box::new(Lagging {
+        reports: reports.clone(),
+        writes: writes.clone(),
+        lag: 2,
+        ignore: Some(3),
+        pending: RefCell::default(),
+        left: Cell::default(),
+    }))
+    .unwrap();
+    ups.set_allow_write(true);
+    // The report still shows the old value right after the Set: the write has to be polled, not judged once.
+    ups.set_beeper(BeeperMode::Enabled).unwrap();
+    assert_eq!(writes.borrow().last().unwrap(), &vec![0x18, 2]);
+    assert_eq!(reports.borrow().get(&0x18).unwrap()[1], 2);
+    ups.set_beeper(BeeperMode::Disabled).unwrap();
+    // A value the device refuses (an RS 1200S does this with `muted`) ends as an error with the value it kept.
+    let e = ups.set_beeper(BeeperMode::Muted).unwrap_err();
+    assert!(format!("{e}").contains("the device did not take 3"), "{e}");
+}
+
+#[test]
 fn ffi_null_handles_do_not_crash() {
     use std::ffi::CStr;
     unsafe {
