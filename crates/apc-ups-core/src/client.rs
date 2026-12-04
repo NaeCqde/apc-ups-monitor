@@ -42,6 +42,28 @@ pub fn default_socket_path() -> PathBuf {
     }
 }
 
+
+/// Open the daemon's named pipe, waiting a moment for a free instance.
+///
+/// The daemon keeps one instance listening, so two clients that arrive at the same instant leave the
+/// second one with `ERROR_PIPE_BUSY` (Windows error 231) until the daemon has created the next instance.
+/// That takes microseconds, so a short retry is the whole fix.
+#[cfg(windows)]
+fn connect_pipe(path: &Path) -> Result<Stream> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let mut left = 50;
+    loop {
+        match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(f) => return Ok(f),
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && left > 0 => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(Error::Io(format!("{}: {e}", path.display()))),
+        }
+    }
+}
+
 /// A connection to the daemon. One request at a time.
 pub struct Client {
     reader: BufReader<Stream>,
@@ -59,7 +81,7 @@ impl Client {
         #[cfg(unix)]
         let stream = UnixStream::connect(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
         #[cfg(windows)]
-        let stream = OpenOptions::new().read(true).write(true).open(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+        let stream = connect_pipe(path)?;
         Ok(Self { reader: BufReader::new(stream), next_id: 1 })
     }
 

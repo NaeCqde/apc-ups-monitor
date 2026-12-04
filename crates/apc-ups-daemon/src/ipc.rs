@@ -129,17 +129,22 @@ mod pipe {
         /// Wait for the next client, and have the instance for the one after it ready by the time this
         /// returns: a client that arrives in between must not see "pipe not found".
         ///
-        /// The waiting instance is taken out first because a new one may only be created once this one
-        /// has its client: creating it earlier would let a client attach to the new instance while this
-        /// task still waits on the old one.
+        /// Cancellation safe: the waiting instance stays in `self.pending` and `connect` borrows it, so a
+        /// `select!` in the caller that drops this future (a client disconnecting, a shutdown) loses neither
+        /// the instance nor a connection.
         pub async fn accept(&mut self) -> io::Result<Conn> {
-            let instance = match self.pending.take() {
-                Some(i) => i,
-                None => options(false).create(&self.name)?,
-            };
-            instance.connect().await?;
-            self.pending = Some(options(false).create(&self.name)?);
-            Ok(instance)
+            if self.pending.is_none() {
+                self.pending = Some(options(false).create(&self.name)?);
+            }
+            let pending = self.pending.as_ref().expect("a waiting instance");
+            if let Err(e) = pending.connect().await {
+                // A client that attached and vanished before `connect` returned leaves the instance
+                // unusable; the next call creates a new one.
+                self.pending = None;
+                return Err(e);
+            }
+            let next = options(false).create(&self.name)?;
+            Ok(self.pending.replace(next).expect("a connected instance"))
         }
 
         /// Nothing to remove: the pipe goes away with its last handle.
