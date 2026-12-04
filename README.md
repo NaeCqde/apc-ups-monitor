@@ -79,8 +79,9 @@ apc-ups-monitor / python Client / C client ──socket──> daemon run (tokio
   `commands.rs` request execution, `settings.rs` live config), `config/`, `events.rs`, `record/` (`sink.rs` buffer + counters, `writer_async.rs` the writer + fsync policy,
   `policy.rs` batching decision, `daily.rs` one file per date, `migrate.rs`), `protocol.rs`.
 - **Endpoint** (`ipc.rs`): `$APC_UPS_SOCKET`, else `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock` on macOS
-  and Linux (dir 0700, socket 0600), or the pipe `\\.\pipe\apc-ups-monitor-daemon-<user>` on Windows (`first_pipe_instance`,
-  one waiting instance is always ready; the pipe is per user and accepts local clients only).
+  and Linux (the directory is created with mode 0700 and an existing one keeps its mode; socket 0600; a path that holds a
+  regular file is refused, a stale socket is replaced), or the pipe `\\.\pipe\apc-ups-monitor-daemon-<user>` on Windows
+  (`first_pipe_instance`, one waiting instance is always ready; the pipe is per user and accepts local clients only).
   Config: `$APC_UPS_CONFIG` or `~/Library/Application Support/apc-ups/config.toml` (created with defaults). `apc-ups-monitor daemon run --socket P --config P` overrides both.
 - **Protocol**: newline-delimited JSON, `{"id":1,"cmd":"..",..}` -> `{"id":1,"ok":true,"result":..}` or
   `{"id":1,"ok":false,"error":{"code","message"}}`. Commands: `ping`, `snapshot`, `set {name,value}`, `self_test {deep}`, `beep {mode: on|off|mute}` (addition),

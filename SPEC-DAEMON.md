@@ -11,7 +11,9 @@ Everything else (CLI, Python/other-language bindings) talks to the daemon over a
 - SIGTERM/SIGINT: flush the log, remove the socket, exit 0.
 
 ## 2. IPC protocol (Unix domain socket, newline-delimited JSON, one request -> one response, except `subscribe`)
-Socket path: `$APC_UPS_SOCKET` or default `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock`, dir mode 0700, socket 0600.
+Socket path: `$APC_UPS_SOCKET` or default `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock`, dir mode 0700
+(created with 0700 when missing; an existing directory keeps its own mode), socket 0600. A path that holds a regular file is
+refused; only a stale socket is replaced.
 Requests `{"id":1,"cmd":"...", ...}`, responses `{"id":1,"ok":true,"result":...}` or `{"id":1,"ok":false,"error":{"code","message"}}`.
 - `ping` -> {version, uptime_s, device_connected}
 - `snapshot` -> same JSON shape as `apc_ups_snapshot_json` today (fields array)

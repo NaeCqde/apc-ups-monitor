@@ -35,6 +35,10 @@ pub fn log_level() -> LogLevel {
 
 fn emit(level: LogLevel, tag: &str, msg: &str) {
     if level <= log_level() {
+        // The message can contain text from the UPS (string descriptors) or a config value: a control
+        // character could otherwise inject a line into the log or an ANSI/OSC sequence into a terminal
+        // that runs `daemon logs`.
+        let msg = one_line(msg);
         let line = format!("{} {tag}{msg}", chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z"));
         eprintln!("{line}");
         if let Some(file) = log_file() {
@@ -43,6 +47,22 @@ fn emit(level: LogLevel, tag: &str, msg: &str) {
             }
         }
     }
+}
+
+/// Escape control characters so one log call stays one line and cannot carry terminal escapes.
+fn one_line(s: &str) -> String {
+    if !s.chars().any(char::is_control) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Where the log is kept when the daemon has no console to write to: `$APC_UPS_LOG`, else on Windows
@@ -95,5 +115,13 @@ mod tests {
             set_log_level(l);
             assert_eq!(log_level(), l);
         }
+    }
+
+    #[test]
+    fn log_text_cannot_inject_control_characters() {
+        assert_eq!(one_line("UPS connected (APC RS 1200S)"), "UPS connected (APC RS 1200S)");
+        let escaped = one_line("a\nb\u{1b}[2Jc\rd");
+        assert!(!escaped.chars().any(char::is_control), "{escaped}");
+        assert!(escaped.contains("\\u{a}") && escaped.contains("\\u{1b}") && escaped.contains("\\u{d}"), "{escaped}");
     }
 }
