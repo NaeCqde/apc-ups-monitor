@@ -3,9 +3,10 @@
 use super::Config;
 use std::path::{Path, PathBuf};
 
-/// Expand a leading `~/` with `$HOME`.
+/// Expand a leading `~/` with `$HOME` (or `%USERPROFILE%` on Windows, where `HOME` is often unset).
 pub fn expand_tilde(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    match (p.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(p),
     }
