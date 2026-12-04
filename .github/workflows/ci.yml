@@ -5,8 +5,8 @@ name: ci
 # version tag (`git tag v0.1.0 && git push --tags`), or a run started by hand with a tag name, makes the release of that tag.
 # A pull request does not publish anything. Changes to documentation, the license and editor settings alone do not start it.
 #
-# The daemon talks to its clients over a Unix domain socket, so Windows is not a target (yet): the executables are built for
-# Linux (static musl) and macOS.
+# The daemon talks to its clients over a Unix domain socket on macOS and Linux and over a named pipe on Windows; the
+# executables are built for Linux (static musl), macOS and Windows.
 on:
     push:
         branches: ["**"]
@@ -94,7 +94,7 @@ jobs:
                     n=$((n + 1))
                   done
                   # one per platform of the matrix below
-                  [ "$n" -eq 3 ] || { echo "$n platforms only: build"; exit 0; }
+                  [ "$n" -eq 4 ] || { echo "$n platforms only: build"; exit 0; }
                   mv dl/apc-ups-monitor-*/* reuse/
                   echo "reuse run $run (tree $mine)"
                   echo "reuse=true" >> "$GITHUB_OUTPUT"
@@ -114,7 +114,7 @@ jobs:
             fail-fast: false
             matrix:
                 # the tests use a mock device, so no UPS has to be attached
-                os: [macos-latest, ubuntu-latest]
+                os: [macos-latest, ubuntu-latest, windows-latest]
         runs-on: ${{ matrix.os }}
         steps:
             - uses: actions/checkout@v4
@@ -146,6 +146,9 @@ jobs:
                     - os-name: macOS-aarch64
                       runs-on: macos-latest
                       target: ""
+                    - os-name: Windows-x86_64
+                      runs-on: windows-latest
+                      target: ""
         runs-on: ${{ matrix.platform.runs-on }}
         env:
             BUILD_DIR: target/${{ matrix.platform.target && format('{0}/', matrix.platform.target) }}release
@@ -164,21 +167,27 @@ jobs:
               run: cargo build --locked --release ${{ matrix.platform.target && format('--target {0}', matrix.platform.target) }}
 
             # Run what was built: the help of both programs needs no device.
+            # `runner.os` is not available in a job-level `env`, so the extension is set per step; `shell: bash` is Git Bash on Windows.
             - name: Smoke test
               shell: bash
+              env:
+                  EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
               run: |
-                  for p in $PROGRAMS; do "$BUILD_DIR/$p" --version; done
+                  for p in $PROGRAMS; do "$BUILD_DIR/$p$EXE" --version; done
 
             # One file per program and platform, uploaded as it is (no archive): <program>-<platform>, and its SHA-256 next to it.
             # The license and the changes are added once, by the release job.
             - name: Package
               shell: bash
+              env:
+                  EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
               run: |
                   mkdir out
                   git rev-parse 'HEAD^{tree}' > "out/TREE-${{ matrix.platform.os-name }}"
                   for p in $PROGRAMS; do
-                    asset="$p-${{ matrix.platform.os-name }}"
-                    cp "$BUILD_DIR/$p" "out/$asset"
+                    # the Windows file keeps its extension, so it runs after the download
+                    asset="$p-${{ matrix.platform.os-name }}$EXE"
+                    cp "$BUILD_DIR/$p$EXE" "out/$asset"
                     (cd out && { sha256sum "$asset" 2>/dev/null || shasum -a 256 "$asset"; } > "$asset.sha256")
                   done
             - uses: actions/upload-artifact@v4

@@ -26,5 +26,10 @@ thiserror = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 hidapi = { version = "2.6", default-features = false, features = ["linux-native-basic-udev"] }
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
+[target.'cfg(target_os = "windows")'.dependencies]
+# `windows-native` talks to the HID stack through windows-sys instead of compiling hidapi's C backend, so a Windows
+# build needs no C compiler either.
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(not(any(target_os = "linux", target_os = "windows")))'.dependencies]
 hidapi = "2.6"

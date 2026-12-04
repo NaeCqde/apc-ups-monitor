@@ -78,7 +78,7 @@ impl State {
                 let (header, rows) = record::tail(&path, n).map_err(|e| ApiError::new("io_error", format!("{}: {e}", path.display())))?;
                 Ok(json!({"header": header, "rows": rows}))
             }
-            Command::Ping | Command::Subscribe { .. } => Err(ApiError::new("internal", "not a device command")),
+            Command::Ping | Command::Subscribe { .. } | Command::Shutdown => Err(ApiError::new("internal", "not a device command")),
         }
     }
 }

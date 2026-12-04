@@ -11,10 +11,15 @@ pub fn expand_tilde(p: &str) -> PathBuf {
     }
 }
 
-/// `$APC_UPS_CONFIG` or `~/Library/Application Support/apc-ups/config.toml`.
+/// `$APC_UPS_CONFIG`, else `~/Library/Application Support/apc-ups/config.toml` (macOS, Linux) or
+/// `%LOCALAPPDATA%\apc-ups\config.toml` (Windows: no `HOME`, and the roaming profile is not the place for it).
 pub fn default_config_path() -> PathBuf {
     if let Some(p) = std::env::var_os("APC_UPS_CONFIG").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local).join("apc-ups").join("config.toml");
     }
     expand_tilde("~/Library/Application Support/apc-ups/config.toml")
 }

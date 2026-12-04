@@ -7,12 +7,61 @@ use apc_upsd::log;
 use clap::Parser;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tokio::signal::unix::{signal, SignalKind};
+
+/// Why the main loop woke up.
+enum Wake {
+    /// A signal asked for a shutdown (the number is only used in the log).
+    Stop(i32),
+    /// Reload the config file (SIGHUP; on Windows the `config reload` request instead).
+    #[cfg_attr(windows, allow(dead_code))]
+    Reload,
+}
+
+/// The signals of this platform.
+#[cfg(unix)]
+struct Signals {
+    term: tokio::signal::unix::Signal,
+    int: tokio::signal::unix::Signal,
+    hup: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Signals {
+    fn new() -> std::io::Result<Self> {
+        use tokio::signal::unix::{signal, SignalKind};
+        Ok(Self { term: signal(SignalKind::terminate())?, int: signal(SignalKind::interrupt())?, hup: signal(SignalKind::hangup())? })
+    }
+
+    async fn next(&mut self) -> Wake {
+        tokio::select! {
+            _ = self.term.recv() => Wake::Stop(15),
+            _ = self.int.recv() => Wake::Stop(2),
+            _ = self.hup.recv() => Wake::Reload,
+        }
+    }
+}
+
+/// Windows has no SIGHUP and no SIGTERM: Ctrl+C (or `daemon stop`) is the shutdown, and the config is
+/// reloaded with `apc-ups-monitor config reload`.
+#[cfg(windows)]
+struct Signals;
+
+#[cfg(windows)]
+impl Signals {
+    fn new() -> std::io::Result<Self> {
+        Ok(Self)
+    }
+
+    async fn next(&mut self) -> Wake {
+        let _ = tokio::signal::ctrl_c().await;
+        Wake::Stop(2)
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "apc-ups-monitor-daemon", version, about = "Daemon that owns the APC USB UPS, serves a local socket and records state")]
 struct Args {
-    /// Socket path (default: $APC_UPS_SOCKET or ~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock)
+    /// Endpoint of the daemon (default: $APC_UPS_SOCKET, else the socket path of the platform)
     #[arg(long)]
     socket: Option<PathBuf>,
     /// Config file (default: $APC_UPS_CONFIG or ~/Library/Application Support/apc-ups/config.toml)
@@ -20,14 +69,14 @@ struct Args {
     config: Option<PathBuf>,
 }
 
-/// One thread is enough: the runtime only serves a few local socket clients and signals;
+/// One thread is enough: the runtime only serves a few local clients and signals;
 /// all blocking HID work is on the dedicated device thread.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    let (mut term, mut int, mut hup) = match (signal(SignalKind::terminate()), signal(SignalKind::interrupt()), signal(SignalKind::hangup())) {
-        (Ok(a), Ok(b), Ok(c)) => (a, b, c),
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+    let mut signals = match Signals::new() {
+        Ok(s) => s,
+        Err(e) => {
             eprintln!("signal setup failed: {e}");
             return ExitCode::from(1);
         }
@@ -49,21 +98,24 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let mut requested = daemon.stop_requested();
     loop {
-        let sig = tokio::select! {
-            _ = term.recv() => 15,
-            _ = int.recv() => 2,
-            _ = hup.recv() => 1,
+        let wake = tokio::select! {
+            w = signals.next() => w,
+            _ = requested.changed() => Wake::Stop(0),
         };
-        if sig == 1 {
-            match daemon.reload().await {
-                Ok(_) => log("SIGHUP: config reloaded"),
-                Err(e) => log(&format!("SIGHUP: reload failed: {}", e.message)),
+        match wake {
+            Wake::Reload => {
+                match daemon.reload().await {
+                    Ok(_) => log("SIGHUP: config reloaded"),
+                    Err(e) => log(&format!("SIGHUP: reload failed: {}", e.message)),
+                }
             }
-            continue;
+            Wake::Stop(sig) => {
+                log(&format!("signal {sig}, shutting down"));
+                break;
+            }
         }
-        log(&format!("signal {sig}, shutting down"));
-        break;
     }
     daemon.stop().await;
     ExitCode::SUCCESS

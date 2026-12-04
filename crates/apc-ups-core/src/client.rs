@@ -1,23 +1,50 @@
-//! Client for the `apc-ups-monitor-daemon` daemon: newline-delimited JSON over a Unix domain socket.
+//! Client for the `apc-ups-monitor-daemon` daemon: newline-delimited JSON over a Unix domain socket
+//! (macOS, Linux) or over a named pipe (Windows). Both transports behave like a duplex stream, so the
+//! same blocking reader/writer loop serves both.
 
 use crate::error::{Error, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-/// Socket path: `$APC_UPS_SOCKET` or `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock`.
+#[cfg(windows)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+
+/// The blocking stream to the daemon. A named pipe handle opened with `OpenOptions` is read and written
+/// like a socket, so `Client` does not care which of the two it holds.
+#[cfg(unix)]
+type Stream = UnixStream;
+#[cfg(windows)]
+type Stream = std::fs::File;
+
+/// Prefix of the daemon's pipe name on Windows (one pipe per user, see [`default_socket_path`]).
+pub const PIPE_PREFIX: &str = "apc-ups-monitor-daemon-";
+
+/// Path of the daemon endpoint: `$APC_UPS_SOCKET`, else
+/// `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock` on macOS and Linux, or the named
+/// pipe `\\.\pipe\apc-ups-monitor-daemon-<user>` on Windows (a pipe is addressed by name, not by a file).
 pub fn default_socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("APC_UPS_SOCKET").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-    home.join("Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock")
+    #[cfg(unix)]
+    {
+        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        home.join("Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock")
+    }
+    #[cfg(windows)]
+    {
+        // The user name in the pipe name keeps two accounts apart; the pipe itself is created by the daemon.
+        let user = std::env::var_os("USERNAME").map_or_else(|| "default".to_string(), |u| u.to_string_lossy().into_owned());
+        PathBuf::from(format!(r"\\.\pipe\{PIPE_PREFIX}{user}"))
+    }
 }
 
 /// A connection to the daemon. One request at a time.
 pub struct Client {
-    reader: BufReader<UnixStream>,
+    reader: BufReader<Stream>,
     next_id: u64,
 }
 
@@ -26,11 +53,14 @@ fn io(e: std::io::Error) -> Error {
 }
 
 impl Client {
-    /// Connect to the daemon socket at `path`.
+    /// Connect to the daemon at `path` (a socket path, or a pipe name on Windows).
     pub fn connect(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let s = UnixStream::connect(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-        Ok(Self { reader: BufReader::new(s), next_id: 1 })
+        #[cfg(unix)]
+        let stream = UnixStream::connect(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+        #[cfg(windows)]
+        let stream = OpenOptions::new().read(true).write(true).open(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+        Ok(Self { reader: BufReader::new(stream), next_id: 1 })
     }
 
     /// Connect to [`default_socket_path`].

@@ -1,36 +1,13 @@
-//! `apc-ups-monitor daemon ...`: macOS launchd management of `apc-ups-monitor-daemon`.
+//! macOS: a per-user LaunchAgent (`~/Library/LaunchAgents/quest.nae.apc-ups-monitor-daemon.plist`).
 
+use super::DaemonCmd;
 use crate::launchd::{parse_pid, plist, wait_pid_gone, LABEL};
-use std::time::Duration;
 use apc_ups::client::{default_socket_path, Client};
 use apc_ups::Error;
-use clap::Subcommand;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
-
-#[derive(Subcommand)]
-pub enum DaemonCmd {
-    /// Copy apc-ups-monitor-daemon to ~/.local/bin, write the LaunchAgent and load it
-    Install,
-    /// Unload the LaunchAgent and remove the plist (logs and config stay)
-    Uninstall,
-    /// Load (or restart) the LaunchAgent
-    Start,
-    /// Unload the LaunchAgent (stops the daemon; KeepAlive does not respawn it)
-    Stop,
-    /// launchd state plus a ping through the socket
-    Status,
-    /// Show the end of the daemon log
-    Logs {
-        /// Number of lines
-        #[arg(short, default_value_t = 50)]
-        n: usize,
-        /// Follow (tail -f)
-        #[arg(long, short)]
-        follow: bool,
-    },
-}
+use std::time::Duration;
 
 fn err(m: impl Into<String>) -> Error {
     Error::Io(m.into())
@@ -167,7 +144,7 @@ fn ping() -> String {
     }
 }
 
-pub fn run(cmd: DaemonCmd) -> Result<(), Error> {
+pub(super) fn run(cmd: DaemonCmd) -> Result<(), Error> {
     match cmd {
         DaemonCmd::Install => install()?,
         DaemonCmd::Uninstall => {
@@ -213,13 +190,10 @@ pub fn run(cmd: DaemonCmd) -> Result<(), Error> {
         }
         DaemonCmd::Logs { n, follow } => {
             let p = log_path()?;
-            let mut c = Command::new("tail");
-            c.arg("-n").arg(n.to_string());
-            if follow {
-                c.arg("-f");
+            if !p.exists() {
+                return Err(err(format!("{} does not exist yet", p.display())));
             }
-            c.arg(&p);
-            c.status().map_err(|e| err(format!("tail: {e}")))?;
+            crate::common::tail_file(&p, n, follow)?;
         }
     }
     Ok(())

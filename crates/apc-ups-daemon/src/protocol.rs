@@ -82,6 +82,8 @@ pub enum Command {
         /// Dotted key.
         key: Option<String>,
     },
+    /// Ask the daemon to shut down (its service manager may start it again).
+    Shutdown,
     /// Stream events (and optionally snapshots).
     Subscribe {
         /// Send events.
@@ -133,6 +135,7 @@ fn parse_command(v: &Value) -> Result<Command, ApiError> {
             value: obj.get("value").cloned().ok_or_else(|| ApiError::new("bad_request", "missing \"value\""))?,
         },
         "config_reload" => Command::ConfigReload,
+        "shutdown" => Command::Shutdown,
         "subscribe" => Command::Subscribe { events: bool_arg("events", true)?, snapshots: bool_arg("snapshots", false)? },
         "log_tail" => Command::LogTail {
             n: obj.get("n").map_or(Ok(20), |x| x.as_u64().map(|n| n as usize).ok_or_else(|| ApiError::new("bad_request", "\"n\" must be a non-negative integer")))?,
