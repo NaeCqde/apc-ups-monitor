@@ -6,6 +6,13 @@ use crate::transport::{HidTransport, Transport};
 use crate::usage::{self, Decode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+/// How long a write may take to show up in the device's reports. Measured on an APC RS 1200S:
+/// right after the Set the report still shows the old value, and the new one appears within ~100 ms.
+const WRITE_VISIBLE_MS: u64 = 1000;
+/// Step of the read-back poll within `WRITE_VISIBLE_MS`.
+const WRITE_POLL_MS: u64 = 50;
 
 /// A feature field with its stable name.
 #[derive(Clone, Debug)]
@@ -254,8 +261,19 @@ impl Ups {
             return Err(Error::Hid("cannot encode value".into()));
         }
         self.transport.send_feature_report(&buf)?;
-        let back = self.transport.get_feature_report(f.report_id, len)?;
-        f.extract_raw(back.get(skip..).unwrap_or(&[])).ok_or_else(|| Error::Hid("short read-back".into()))
+        // The UPS applies a Set asynchronously: the next report still carries the old value (an RS 1200S
+        // needs up to ~100 ms). Poll the field instead of trusting one immediate read, and return what was
+        // last read when it never shows `raw`.
+        let mut waited = 0;
+        loop {
+            let read = self.transport.get_feature_report(f.report_id, len)?;
+            let back = f.extract_raw(read.get(skip..).unwrap_or(&[])).ok_or_else(|| Error::Hid("short read-back".into()))?;
+            if back == raw || waited >= WRITE_VISIBLE_MS {
+                return Ok(back);
+            }
+            std::thread::sleep(Duration::from_millis(WRITE_POLL_MS));
+            waited += WRITE_POLL_MS;
+        }
     }
 
     /// Set a settable field by name (value in SI/display units). Returns the read-back value.
@@ -286,6 +304,9 @@ impl Ups {
     }
 
     /// Change the beeper mode.
+    ///
+    /// `Muted` (3) is part of the standard but an RS 1200S does not take it: the write is ignored and the
+    /// field keeps the old value, which the error reports after `WRITE_VISIBLE_MS`.
     pub fn set_beeper(&mut self, mode: BeeperMode) -> Result<()> {
         let n = self.find_usage(usage::PAGE_POWER_DEVICE, 0x5a, "audible alarm control")?;
         let v = match mode {
@@ -297,7 +318,7 @@ impl Ups {
         if back == v {
             Ok(())
         } else {
-            Err(Error::Hid(format!("beeper read-back {back} differs from {v}")))
+            Err(Error::Hid(format!("beeper stays {back}, the device did not take {v}")))
         }
     }
 }

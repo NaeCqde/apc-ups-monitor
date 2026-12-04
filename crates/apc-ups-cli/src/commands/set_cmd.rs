@@ -35,6 +35,11 @@ pub fn test(direct: bool, kind: TestArg, yes: bool) -> Result<(), Error> {
 
 pub fn beep(direct: bool, mode: BeepArg, yes: bool) -> Result<(), Error> {
     require_yes(yes, "beep")?;
+    let name = match mode {
+        BeepArg::On => "on",
+        BeepArg::Off => "off",
+        BeepArg::Mute => "mute",
+    };
     if direct {
         open(true)?.set_beeper(match mode {
             BeepArg::On => BeeperMode::Enabled,
@@ -42,8 +47,8 @@ pub fn beep(direct: bool, mode: BeepArg, yes: bool) -> Result<(), Error> {
             BeepArg::Mute => BeeperMode::Muted,
         })?;
     } else {
-        connect()?.call("beep", json!({"mode": match mode { BeepArg::On => "on", BeepArg::Off => "off", BeepArg::Mute => "mute" }}))?;
+        connect()?.call("beep", json!({"mode": name}))?;
     }
-    println!("beeper updated");
+    println!("beeper {name}");
     Ok(())
 }
