@@ -62,7 +62,7 @@ fn log_file() -> Option<&'static PathBuf> {
         {
             let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("apc-ups").join("logs");
             std::fs::create_dir_all(&dir).ok()?;
-            return Some(dir.join("apc-ups-monitor-daemon.log"));
+            Some(dir.join("apc-ups-monitor-daemon.log"))
         }
         #[cfg(not(windows))]
         None
