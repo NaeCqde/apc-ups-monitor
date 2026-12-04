@@ -62,6 +62,12 @@ impl Transport for Mock {
     }
 }
 
+/// A TOML string for a path: a literal string in single quotes, so a Windows path keeps its backslashes
+/// (a basic `"..."` string would read `\U` in `C:\\Users` as a unicode escape).
+fn toml_str(p: impl std::fmt::Display) -> String {
+    format!("'{}'", p)
+}
+
 fn hw() -> Hw {
     let mut m = HashMap::new();
     for l in DUMP.lines().filter(|l| l.starts_with("FEAT ")) {
@@ -139,7 +145,7 @@ async fn daemon_end_to_end() {
     let sock = endpoint(dir.path());
     let cfg = dir.path().join("config.toml");
     let rec = dir.path().join("logs/records");
-    std::fs::write(&cfg, format!("[record]\nmode = \"event\"\ninterval_s = 0.2\nevent_poll_ms = 20\ndir = \"{}\"\n", dir.path().join("logs").display())).unwrap();
+    std::fs::write(&cfg, format!("[record]\nmode = \"event\"\ninterval_s = 0.2\nevent_poll_ms = 20\ndir = {}\n", toml_str(dir.path().join("logs").display()))).unwrap();
     let hw = hw();
     let h2 = hw.clone();
     let daemon = Daemon::start(Options {
@@ -376,7 +382,7 @@ async fn legacy_config_and_files_are_migrated_at_start() {
     std::fs::write(logs.join("records.csv"), "timestamp,trigger,a\n2026-11-20T10:00:00.000+09:00,interval,1\n").unwrap();
     std::fs::write(logs.join("events.csv"), "ts,field,old,new\n2026-11-20T10:00:00.000+09:00,x,1,0\n").unwrap();
     let cfg = dir.path().join("config.toml");
-    std::fs::write(&cfg, format!("[record]\nmode = \"off\"\npath = \"{}/records.csv\"\n[daemon]\nrotate_max_mb = 5\nrotate_daily = true\n", logs.display())).unwrap();
+    std::fs::write(&cfg, format!("[record]\nmode = \"off\"\npath = {}\n[daemon]\nrotate_max_mb = 5\nrotate_daily = true\n", toml_str(logs.join("records.csv").display()))).unwrap();
     let hw = hw();
     let sock = endpoint(dir.path());
     let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg, factory: Box::new(move || Ups::with_transport(Box::new(Mock(hw.clone())))), writer_capacity: 0 }).await.unwrap();
@@ -401,7 +407,7 @@ async fn buffered_rows_survive_and_stop_flushes() {
     let logs = dir.path().join("logs");
     std::fs::write(
         &cfg,
-        format!("[record]\nmode = \"interval\"\ninterval_s = 0.1\nevent_poll_ms = 20\ndir = \"{}\"\n[daemon]\nfsync = false\n", logs.display()),
+        format!("[record]\nmode = \"interval\"\ninterval_s = 0.1\nevent_poll_ms = 20\ndir = {}\n[daemon]\nfsync = false\n", toml_str(logs.display())),
     )
     .unwrap();
     let hw = hw();
