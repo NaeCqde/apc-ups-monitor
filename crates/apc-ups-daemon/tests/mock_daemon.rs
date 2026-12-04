@@ -257,7 +257,7 @@ async fn rig(extra: &str) -> Rig {
     let sock = endpoint(dir.path());
     let cfg = dir.path().join("config.toml");
     let rec = dir.path().join("logs/records");
-    std::fs::write(&cfg, format!("[record]\nmode = \"off\"\ninterval_s = 0.1\nevent_poll_ms = 20\ndir = \"{}\"\n{extra}", dir.path().join("logs").display())).unwrap();
+    std::fs::write(&cfg, format!("[record]\nmode = \"off\"\ninterval_s = 0.1\nevent_poll_ms = 20\ndir = {}\n{extra}", toml_str(dir.path().join("logs").display()))).unwrap();
     let hw = hw();
     let h2 = hw.clone();
     let daemon = Daemon::start(Options { socket: sock.clone(), config_path: cfg.clone(), factory: Box::new(move || Ups::with_transport(Box::new(Mock(h2.clone())))), writer_capacity: 0 }).await.unwrap();
