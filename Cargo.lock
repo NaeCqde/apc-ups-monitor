@@ -66,6 +66,7 @@ name = "apc-ups-cli"
 version = "0.1.0"
 dependencies = [
  "apc-ups-core",
+ "apc-ups-daemon",
  "chrono",
  "clap",
  "libc",

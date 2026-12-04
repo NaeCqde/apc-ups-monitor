@@ -1,4 +1,4 @@
-//! Windows: a per-user Scheduled Task that starts `apc-ups-monitor-daemon` at logon.
+//! Windows: a per-user Scheduled Task that starts `apc-ups-monitor daemon run` at logon.
 //!
 //! Windows has no launchd. A logon task (`schtasks /SC ONLOGON`) is the closest equivalent, but a
 //! non-elevated shell is usually not allowed to create one, so when that fails the daemon is registered
@@ -94,6 +94,7 @@ fn spawn_daemon() -> Result<(), Error> {
         return Ok(());
     }
     Command::new(&bin)
+        .args(["daemon", "run"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -110,11 +111,7 @@ fn spawn_daemon() -> Result<(), Error> {
 }
 
 fn install() -> Result<(), Error> {
-    let exe = std::env::current_exe().map_err(|e| err(e.to_string()))?;
-    let src = exe.with_file_name("apc-ups-monitor-daemon.exe");
-    if !src.exists() {
-        return Err(err(format!("{} not found; build it with `cargo build --release`", src.display())));
-    }
+    let src = std::env::current_exe().map_err(|e| err(e.to_string()))?;
     // Replace a stopped daemon's file; a running one cannot be overwritten.
     if Client::connect(default_socket_path()).is_ok() {
         println!("stopping the running daemon to replace its file");
@@ -129,7 +126,7 @@ fn install() -> Result<(), Error> {
         std::fs::create_dir_all(dir).map_err(|e| err(e.to_string()))?;
     }
 
-    let quoted = format!("\"{}\"", bin.display());
+    let quoted = format!("\"{}\" daemon run", bin.display());
     let o = run_cmd("schtasks", &["/Create", "/TN", TASK, "/TR", &quoted, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"])?;
     if o.status.success() {
         println!("registered the logon task {TASK} for {}", bin.display());

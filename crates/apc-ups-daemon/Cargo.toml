@@ -9,10 +9,6 @@ description = "Resident daemon that owns the APC USB UPS and records its state"
 name = "apc_upsd"
 path = "src/lib.rs"
 
-[[bin]]
-name = "apc-ups-monitor-daemon"
-path = "src/main.rs"
-
 [dependencies]
 apc-ups-core = { path = "../apc-ups-core" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
