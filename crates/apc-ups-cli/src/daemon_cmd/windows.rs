@@ -167,11 +167,6 @@ fn install() -> Result<(), Error> {
         }
         println!("registered the logon entry {TASK} for {} (no administrator rights: the task was denied)", bin.display());
     }
-    // A daemon installed by an older release sits next to it under the old name; nothing runs it any more.
-    let old = bin_dir()?.join("apc-ups-monitor-daemon.exe");
-    if old.exists() {
-        println!("note: {} is from an older release and is no longer used; delete it", old.display());
-    }
     spawn_daemon()?;
     println!("{}", ping());
     Ok(())
