@@ -3,6 +3,22 @@
 use super::Config;
 use std::path::{Path, PathBuf};
 
+/// Create the directory that holds the config file with mode 0700 when it does not exist yet. It is the
+/// daemon's own directory (the socket lives in it by default too); an existing directory is left as it is.
+fn create_config_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
 /// Expand a leading `~/` with `$HOME` (or `%USERPROFILE%` on Windows, where `HOME` is often unset).
 pub fn expand_tilde(p: &str) -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
@@ -53,7 +69,7 @@ impl Config {
     /// Write the file (creates the directory).
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            create_config_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let tmp = path.with_extension("toml.tmp");
         let write = |tmp: &Path| -> std::io::Result<()> {
@@ -79,6 +95,11 @@ mod tests {
         let c = Config::load_or_create(&p).unwrap();
         assert!(p.exists());
         assert_eq!(Config::load_or_create(&p).unwrap(), c);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(p.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub use self::pipe::{split, Conn, Listener, ReadHalf, WriteHalf};
 
 #[cfg(unix)]
 mod uds {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
     use std::path::{Path, PathBuf};
     use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
     use tokio::net::{UnixListener, UnixStream};
@@ -36,18 +36,38 @@ mod uds {
         conn.into_split()
     }
 
+    /// Create `dir` with mode 0700 when it does not exist yet. An existing directory is left as it is:
+    /// it may be a shared one (for example `/tmp` or the user's home), whose permissions the daemon must
+    /// not change.
+    fn ensure_dir(dir: &Path) -> Result<(), String> {
+        if dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir).map_err(|e| format!("{}: {e}", dir.display()))
+    }
+
     impl Listener {
         /// Create the socket, with its directory and the socket itself readable by the user only.
         pub async fn bind(path: &Path) -> Result<Self, String> {
             if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", dir.display()))?;
+                ensure_dir(dir)?;
             }
-            if path.exists() {
-                if UnixStream::connect(path).await.is_ok() {
-                    return Err(format!("another daemon is already listening on {}", path.display()));
+            // A stale socket is replaced, but nothing else: an arbitrary file (or a symlink) at the
+            // socket path must never be deleted because of a wrong --socket value.
+            match std::fs::symlink_metadata(path) {
+                Ok(meta) => {
+                    if UnixStream::connect(path).await.is_ok() {
+                        return Err(format!("another daemon is already listening on {}", path.display()));
+                    }
+                    if !meta.file_type().is_socket() {
+                        return Err(format!("{} exists and is not a socket; refusing to replace it", path.display()));
+                    }
+                    std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 }
-                std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", path.display())),
             }
             let inner = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -65,9 +85,68 @@ mod uds {
             Ok(conn)
         }
 
-        /// Remove the socket file.
+        /// Remove the socket file (and only a socket: the path may have been replaced in the meantime).
         pub fn release(&self) {
-            let _ = std::fs::remove_file(&self.path);
+            let is_socket = std::fs::symlink_metadata(&self.path).map(|m| m.file_type().is_socket()).unwrap_or(false);
+            if is_socket {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn mode(p: &Path) -> u32 {
+            std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+        }
+
+        #[tokio::test]
+        async fn a_new_directory_is_private() {
+            let d = tempfile::tempdir().unwrap();
+            let parent = d.path().join("new");
+            let sock = parent.join("d.sock");
+            let listener = Listener::bind(&sock).await.unwrap();
+            assert_eq!(mode(&parent), 0o700);
+            assert_eq!(mode(&sock), 0o600);
+            listener.release();
+        }
+
+        #[tokio::test]
+        async fn an_existing_directory_keeps_its_mode() {
+            let d = tempfile::tempdir().unwrap();
+            let parent = d.path().join("shared");
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let sock = parent.join("d.sock");
+            let listener = Listener::bind(&sock).await.unwrap();
+            assert_eq!(mode(&parent), 0o755);
+            assert_eq!(mode(&sock), 0o600);
+            listener.release();
+        }
+
+        #[tokio::test]
+        async fn a_regular_file_at_the_socket_path_is_not_removed() {
+            let d = tempfile::tempdir().unwrap();
+            let sock = d.path().join("d.sock");
+            std::fs::write(&sock, b"keep me").unwrap();
+            let err = match Listener::bind(&sock).await {
+                Err(e) => e,
+                Ok(_) => panic!("a regular file at the socket path was accepted"),
+            };
+            assert!(err.contains("is not a socket"), "{err}");
+            assert_eq!(std::fs::read(&sock).unwrap(), b"keep me");
+        }
+
+        #[tokio::test]
+        async fn a_stale_socket_is_replaced() {
+            let d = tempfile::tempdir().unwrap();
+            let sock = d.path().join("d.sock");
+            drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+            let listener = Listener::bind(&sock).await.unwrap();
+            listener.release();
+            assert!(!sock.exists());
         }
     }
 }
