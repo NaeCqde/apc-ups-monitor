@@ -51,10 +51,20 @@ impl Default for RecordConfig {
             mode: Mode::Both,
             interval_s: 1.0,
             event_poll_ms: 100,
-            dir: "~/Library/Logs/apc-ups".into(),
+            dir: default_dir(),
             voltage_delta_v: 2.0,
         }
     }
+}
+
+/// The folder for `records/` and `events/`: `~/Library/Logs/apc-ups` where `HOME` exists (macOS, Linux),
+/// `%LOCALAPPDATA%\apc-ups` on Windows. `~` is not expanded there, so a Windows default must be absolute.
+fn default_dir() -> String {
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return std::path::PathBuf::from(local).join("apc-ups").display().to_string();
+    }
+    "~/Library/Logs/apc-ups".into()
 }
 
 impl RecordConfig {
