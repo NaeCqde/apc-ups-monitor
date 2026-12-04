@@ -118,16 +118,40 @@ fn install() -> Result<(), Error> {
         stop_daemon()?;
     }
     let bin = bin_path()?;
-    std::fs::create_dir_all(bin_dir()?).map_err(|e| err(e.to_string()))?;
-    let tmp = bin.with_extension("exe.new");
-    std::fs::copy(&src, &tmp).map_err(|e| err(format!("copy to {}: {e}", tmp.display())))?;
-    std::fs::rename(&tmp, &bin).map_err(|e| err(format!("{}: {e}", bin.display())))?;
+    // A daemon that has just been stopped keeps its image locked for a moment (Windows refuses to replace a
+    // running executable), so the copy is retried instead of failing on the first ERROR_ACCESS_DENIED.
+    let mut copied = false;
+    let mut last = String::new();
+    for _ in 0..20 {
+        std::fs::create_dir_all(bin_dir()?).map_err(|e| err(e.to_string()))?;
+        let tmp = bin.with_extension("exe.new");
+        match std::fs::copy(&src, &tmp).and_then(|_| std::fs::rename(&tmp, &bin)) {
+            Ok(()) => {
+                copied = true;
+                break;
+            }
+            Err(e) => {
+                last = e.to_string();
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+    if !copied {
+        return Err(err(format!("{}: {last}", bin.display())));
+    }
     if let Some(dir) = log_path()?.parent() {
         std::fs::create_dir_all(dir).map_err(|e| err(e.to_string()))?;
     }
 
     let quoted = format!("\"{}\" daemon run", bin.display());
-    let o = run_cmd("schtasks", &["/Create", "/TN", TASK, "/TR", &quoted, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"])?;
+    // schtasks keeps a quoted command in <Command> and drops what follows it, so the task is registered
+    // through PowerShell, which writes <Command> and <Arguments> as two fields.
+    let script = format!(
+        "$a = New-ScheduledTaskAction -Execute '{}' -Argument 'daemon run'; $t = New-ScheduledTaskTrigger -AtLogOn; Register-ScheduledTask -TaskName '{}' -Action $a -Trigger $t -RunLevel Limited -Force | Out-Null",
+        bin.display().to_string().replace('\'', "''"),
+        TASK
+    );
+    let o = run_cmd("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script])?;
     if o.status.success() {
         println!("registered the logon task {TASK} for {}", bin.display());
     } else {
@@ -135,12 +159,12 @@ fn install() -> Result<(), Error> {
         let o = run_cmd("reg", &["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", TASK, "/t", "REG_SZ", "/d", &quoted, "/f"])?;
         if !o.status.success() {
             return Err(err(format!(
-                "could not register the daemon: schtasks failed ({}), and reg failed ({})",
+                "could not register the daemon: the logon task failed ({}), and reg failed ({})",
                 String::from_utf8_lossy(&o.stderr).trim(),
                 String::from_utf8_lossy(&o.stderr).trim()
             )));
         }
-        println!("registered the logon entry {TASK} for {} (no administrator rights: schtasks was denied)", bin.display());
+        println!("registered the logon entry {TASK} for {} (no administrator rights: the task was denied)", bin.display());
     }
     spawn_daemon()?;
     println!("{}", ping());
