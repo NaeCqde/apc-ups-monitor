@@ -435,9 +435,10 @@ async fn buffered_rows_survive_and_stop_flushes() {
 
     let rs = rows(&logs.join("records"));
     assert!(rs.len() >= 8, "rows: {}", rs.len());
-    // capture timestamps are kept as they were taken (strictly increasing, local ISO8601)
+    // capture timestamps are kept as they were taken (never decreasing, local ISO8601). Not strictly
+    // increasing: the daemon_stop row can share a millisecond with the last interval row.
     for w in rs.windows(2) {
-        assert!(w[0][0] < w[1][0], "{} then {}", w[0][0], w[1][0]);
+        assert!(w[0][0] <= w[1][0], "{} then {}", w[0][0], w[1][0]);
         assert!(chrono::DateTime::parse_from_rfc3339(&w[0][0]).is_ok(), "{}", w[0][0]);
     }
     // stop flushed the buffered rows, including the daemon_stop row
