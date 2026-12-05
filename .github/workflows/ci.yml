@@ -10,7 +10,9 @@ name: ci
 # executable is built for Linux (static musl), macOS and Windows.
 on:
     push:
-        branches: ["**"]
+        # Only a push to main and a pull request run this file: a push to another branch builds nothing, so a stale branch
+        # cannot publish a release from its own old copy of this workflow.
+        branches: ["main"]
         tags:
             - "v*"
         paths-ignore:
