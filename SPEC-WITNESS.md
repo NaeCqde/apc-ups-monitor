@@ -15,6 +15,11 @@ One probe is `TcpStream::connect((host, port))` under `timeout_ms`:
 | `ConnectionRefused` (RST) | round-trip in ms — **the host answered** |
 | timeout, `unreachable`, no route, anything else | `-` |
 
+**Windows:** a non-blocking connect to a closed port reports the reset only after about 2 s there (measured
+2026-12-07 on the Windows 11 PC; a blocking connect refuses at once, so this is the async path). With a
+`timeout_ms` below that — the 400 ms default, say — a refused port is recorded as `-` on Windows, so a Windows
+host needs a port it actually listens on.
+
 TCP is used instead of ICMP because a TCP connect needs no root, and a kernel that answers with a reset proves the
 machine is up even when nothing listens on that port. **Consequence:** a host whose firewall **drops** packets
 silently gives no answer at all and is indistinguishable from a dead machine, so such a host needs a port in the list

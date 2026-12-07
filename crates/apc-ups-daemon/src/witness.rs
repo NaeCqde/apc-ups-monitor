@@ -8,6 +8,11 @@
 //! packets must get a port in `hosts` that answers with a reset: a dropping firewall answers nothing,
 //! so it is indistinguishable from a dead machine.
 //!
+//! **Windows caveat (measured 2026-12-07):** a non-blocking connect to a closed port on a Windows
+//! host reports the reset only after about 2 s (a blocking connect refuses at once), so with a
+//! `timeout_ms` below that a refused port is recorded as `-`. Give such a host a port it actually
+//! listens on; a refused port only proves the machine is up when the refusal arrives in time.
+//!
 //! The task lives on the tokio runtime; the device thread only publishes new [`Settings`] over a
 //! watch channel (never blocking) and the file I/O is `tokio::fs` like the record writer.
 
@@ -172,6 +177,7 @@ async fn probe(h: &HostSpec, timeout: Duration) -> Probe {
     match tokio::time::timeout(timeout, TcpStream::connect((h.host.as_str(), h.port))).await {
         Ok(Ok(_stream)) => round_trip(),
         // Refused: the port answered with a reset, so the machine is up (see the module docs).
+        // On Windows the reset can take about 2 s to surface here, hence the caveat in the docs.
         Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => round_trip(),
         // The reason is kept for the log: a firewall that drops, a wrong port and a dead machine
         // all look the same in the CSV (`-`), and the error is what tells them apart.
@@ -267,6 +273,10 @@ mod tests {
 
     /// A local listener (answers), a local port nobody listens on (refused = still alive) and
     /// TEST-NET-1 (cannot answer: no route or a timeout).
+    ///
+    /// The refused cell is only checked off Windows: a non-blocking connect to a closed port on
+    /// Windows reports the reset after about 2 s, so a 100 ms round records it as `-` there (see
+    /// the module docs).
     #[tokio::test]
     async fn open_refused_and_silent_hosts() {
         let d = tempfile::tempdir().unwrap();
@@ -289,7 +299,10 @@ mod tests {
         assert!(chrono::DateTime::parse_from_rfc3339(&cells[0]).is_ok(), "{}", cells[0]);
         assert!(cells[0].contains('.'), "milliseconds: {}", cells[0]);
         assert!(cells[1].parse::<u32>().is_ok(), "open port not alive: {cells:?}");
+        #[cfg(not(windows))]
         assert!(cells[2].parse::<u32>().is_ok(), "a refused port answered, so it is alive: {cells:?}");
+        #[cfg(windows)]
+        assert_eq!(cells[2], "-", "a Windows refusal takes about 2 s, longer than this round: {cells:?}");
         assert_eq!(cells[3], "-", "a host that cannot answer: {cells:?}");
     }
 

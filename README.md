@@ -189,6 +189,8 @@ hosts = ["gw=192.168.0.1:80", "win=100.67.47.92:22", "inet=1.1.1.1:443"]   # see
   that port. Only a timeout / unreachable / no route is `-`. TCP is used instead of ICMP because it needs no root,
   and the consequence is that a host whose firewall **drops** packets silently cannot be told apart from a dead
   machine — give such a host a port that answers with a reset (any closed port).
+- **Windows:** there the reset from a closed port surfaces only after about 2 s, so with the 400 ms default a
+  closed port reads as `-`; give a Windows host a port it listens on (SSH 22 answers at once).
 - Format: `timestamp,<name1>,<name2>,...` with the same local ISO8601-ms timestamp as the records rows; one file per
   local date (the same daily-file code, same `-2.csv` rule when the header changes). Rows are flushed, never fsynced.
 - All hosts are probed concurrently; a round is scheduled from the end of the previous one, so rows are never closer

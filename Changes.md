@@ -32,6 +32,8 @@ UPS の出力が落ちたときに**どの機器が落ちたか**を残す、`[w
 
 対策として、macOS では **LAN の機器を Tailscale のアドレスで指定**します(今の設定は `gw=192.168.0.1:80` / `win=100.67.47.92:22` / `inet=1.1.1.1:443`)。Linux と Windows にはこの制限がありません。
 
+**Windows では「拒否」が約2秒遅れます。** 閉じたポートへの非同期 connect は、Windows 11 の実機で測ると約 2 秒たってからリセットが返りました(同期の connect なら即座に拒否されます)。既定の `timeout_ms = 400` では閉じたポートは `-` になるので、Windows のホストには実際に開いているポートを指定します。テストはこの差を吸収するように分けました。
+
 ## 確認したこと
 
 - `cargo test --locked --workspace` が 72 件通り、`cargo clippy --locked --workspace --all-targets -- -D warnings` と Windows 向けの clippy がどちらも警告なし。
