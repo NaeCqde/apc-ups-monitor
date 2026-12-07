@@ -77,7 +77,7 @@ apc-ups-monitor / python Client / C client ──socket──> daemon run (tokio
 - **Sync on purpose**: `apc-ups-core` (FFI), its `client` module (std only), the CLI. The device thread's request intake is a poll of the mpsc channel every loop turn (<= 50 ms with a device, 10 ms without), not an async wait.
 - **Source layout** (`crates/apc-ups-daemon/src`): `cli.rs` (args, signals, the entry point `apc-ups-monitor daemon run`), `server.rs` (socket + lifecycle), `device/` (`mod.rs` thread + loop, `connect.rs` reconnect/loss/finish, `poll.rs` status poll + event glue + recording,
   `commands.rs` request execution, `settings.rs` live config), `config/`, `events.rs`, `record/` (`sink.rs` buffer + counters, `writer_async.rs` the writer + fsync policy,
-  `policy.rs` batching decision, `daily.rs` one file per date, `migrate.rs`), `protocol.rs`.
+  `policy.rs` batching decision, `daily.rs` one file per date, `migrate.rs`), `witness.rs` (opt-in TCP probe task, `SPEC-WITNESS.md`), `protocol.rs`.
 - **Endpoint** (`ipc.rs`): `$APC_UPS_SOCKET`, else `~/Library/Application Support/apc-ups/apc-ups-monitor-daemon.sock` on macOS
   and Linux (the directory is created with mode 0700 and an existing one keeps its mode; socket 0600; a path that holds a
   regular file is refused, a stale socket is replaced), or the pipe `\\.\pipe\apc-ups-monitor-daemon-<user>` on Windows
@@ -87,7 +87,7 @@ apc-ups-monitor / python Client / C client ──socket──> daemon run (tokio
   `{"id":1,"ok":false,"error":{"code","message"}}`. Commands: `ping`, `snapshot`, `set {name,value}`, `self_test {deep}`, `beep {mode: on|off|mute}` (addition),
   `config_get {key?}`, `config_set {key,value}`, `config_reload`, `config_reset {key?}` (see Live configuration),
   `record_get`, `record_set {mode?,interval_s?,event_poll_ms?,dir?,voltage_delta_v?}` (aliases for the `record.*` keys; applies now and is saved to config.toml),
-  `log_tail {n, which: records|events}` (`which` is an addition), `subscribe {events,snapshots}` (after the ok line the daemon streams
+  `log_tail {n, which: records|events}` (`which` is an addition), `witness_get {n?}` (see **Witness**), `subscribe {events,snapshots}` (after the ok line the daemon streams
   `{"event":{"ts","name","old","new"}}` / `{"snapshot":{..}}` until you disconnect). Writes use the same allowlist and range check as `Ups::set_field`; the daemon enables writes only for the one call.
 - **Clients**: Rust `apc_ups::client::Client` (feature `client`, default on, std only); C ABI `apc_ups_client_open/_call/_close` (raw request line in, raw response line out);
   Python `apc_ups.Client` (pure socket, `snapshot()`, `set()`, `record_get()/record_set()`, `subscribe()`).
@@ -106,7 +106,12 @@ apc-ups-monitor config path             # config file path
 apc-ups-monitor config list             # keys: type, range, default, live
 ```
 
-- Values are parsed as a JSON scalar (`5`, `0.5`, `true`, `"x"`), otherwise taken as a string. Arrays and objects are rejected.
+```sh
+apc-ups-monitor config set witness.enabled true
+apc-ups-monitor config set witness.hosts '["router=192.168.0.1:80", "win=192.168.0.29:22"]'
+```
+
+- Values are parsed as JSON (`5`, `0.5`, `true`, `"x"`, and `["a=1.1.1.1:80"]` for `witness.hosts`), otherwise taken as a string. Objects are rejected.
 - Protocol: `config_get {key?}` (no key: `record`, `daemon`, `config_path`, `restart_required_keys`, `keys`), `config_set {key,value}` ->
   `{key,old,new,applied,restart_required}`, `config_reload` -> `{path,changed:[{key,old,new,applied,restart_required}]}` (a file that does not parse is an
   `invalid_config` error and the running config stays), `config_reset {key?}`. Bad key/type/range: `invalid_argument` with the key and the allowed range.
@@ -124,6 +129,11 @@ apc-ups-monitor config list             # keys: type, range, default, live
 | `daemon.fsync_interval_s` | number | >= 0.1 | 5.0 | yes |
 | `daemon.log_level` | string | `warn\|info\|debug` | `info` | yes |
 | `daemon.socket` | string | path, empty = default | empty | no (restart; `--socket` and `$APC_UPS_SOCKET` win) |
+| `witness.enabled` | boolean | | false | yes |
+| `witness.interval_s` | number | >= 0.1 | 1.0 | yes |
+| `witness.timeout_ms` | integer | >= 10 | 400 | yes |
+| `witness.hosts` | array | `["name=host:port"]`, unique names | `[]` | yes |
+| `witness.dir` | string | path, empty = `<record.dir>/witness` | empty | yes |
 
 ### Recording
 
@@ -159,6 +169,37 @@ voltage_delta_v = 2.0
 - Lifecycle rows (any mode except off): `event:daemon_start` (when the UPS is first read), `event:daemon_stop`, `event:device_disconnected` (values are the last snapshot, so stale),
   `event:device_reconnected`.
 - `apc-ups-monitor events [--follow]` prints the last rows of the newest events file and then live events.
+
+### Witness (host probing, opt-in, default off)
+
+The Mac that runs the daemon is on a wall outlet, so it survives a UPS output failure and can record which devices
+dropped out. `[witness]` (all keys live) probes a small list of LAN hosts over TCP every `interval_s` and writes
+`<dir>/witness-YYYY-MM-DD.csv`, one row per round, one column per host: the round-trip in ms, or `-`.
+
+```toml
+[witness]
+enabled = false          # opt-in: off means no socket, no file
+interval_s = 1.0
+timeout_ms = 400
+hosts = ["gw=192.168.0.1:80", "win=100.67.47.92:22", "inet=1.1.1.1:443"]   # see the macOS note below
+# dir = "~/Library/Logs/apc-ups/witness"   # empty = <record.dir>/witness
+```
+
+- **A refused connection counts as alive**: the host answered with a reset, so it is up even if nothing listens on
+  that port. Only a timeout / unreachable / no route is `-`. TCP is used instead of ICMP because it needs no root,
+  and the consequence is that a host whose firewall **drops** packets silently cannot be told apart from a dead
+  machine — give such a host a port that answers with a reset (any closed port).
+- Format: `timestamp,<name1>,<name2>,...` with the same local ISO8601-ms timestamp as the records rows; one file per
+  local date (the same daily-file code, same `-2.csv` rule when the header changes). Rows are flushed, never fsynced.
+- All hosts are probed concurrently; a round is scheduled from the end of the previous one, so rows are never closer
+  than `interval_s`.
+- The log gets one warning line only when the alive set changes (`witness: win stopped answering (no answer in 400 ms; still up: gw)`).
+- **macOS**: a daemon started by launchd has no Local Network permission and its connects to LAN hosts fail at once
+  with `EHOSTUNREACH` (`DEBUG witness: win no answer (HostUnreachable: ...)`), while the default gateway, loopback and
+  Tailscale addresses work. Probe LAN devices by their Tailscale address there, or keep to the gateway plus an
+  internet address. Measured 2026-12-07; the table is in `SPEC-WITNESS.md`. Linux and Windows have no such limit.
+- `apc-ups-monitor witness [--tail 10]` prints the effective setup, today's file, its row count and the last rows.
+  Full details: `SPEC-WITNESS.md`.
 
 ### launchd (macOS) / Scheduled Task (Windows)
 

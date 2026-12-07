@@ -4,11 +4,13 @@ mod daemon_cfg;
 mod keys;
 mod persist;
 mod record_cfg;
+mod witness_cfg;
 
 pub use daemon_cfg::{DaemonConfig, LogLevel};
 pub use keys::{removed_key_message, restart_keys, Change, KeySpec, KEYS};
 pub use persist::{default_config_path, expand_tilde};
 pub use record_cfg::{Mode, RecordConfig};
+pub use witness_cfg::{HostSpec, WitnessConfig};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,6 +23,8 @@ pub struct Config {
     pub record: RecordConfig,
     /// Daemon settings.
     pub daemon: DaemonConfig,
+    /// Host probing (opt-in, off by default).
+    pub witness: WitnessConfig,
 }
 
 impl Config {
@@ -36,7 +40,8 @@ impl Config {
     /// Validate every section.
     pub fn validate(&self) -> Result<(), String> {
         self.record.validate()?;
-        self.daemon.validate()
+        self.daemon.validate()?;
+        self.witness.validate()
     }
 
     fn json(&self) -> Value {
@@ -97,6 +102,7 @@ mod tests {
         assert_eq!(c.daemon.log_level, LogLevel::Debug);
         assert_eq!(c.daemon.reconnect_s, 2.0);
         assert!(Config::parse("[daemon]\nreconnect_s = 0.0").is_err());
+        assert!(Config::parse("[witness]\nenabled = true\ntimeout_ms = 1").is_err());
         assert!(Config::parse("[daemon]\nlog_level = \"loud\"").is_err());
     }
 

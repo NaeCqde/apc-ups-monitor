@@ -1,7 +1,6 @@
 //! Request handling: executes commands against the device.
 
-
-
+use crate::witness;
 use super::*;
 
 impl State {
@@ -78,6 +77,7 @@ impl State {
                 let (header, rows) = record::tail(&path, n).map_err(|e| ApiError::new("io_error", format!("{}: {e}", path.display())))?;
                 Ok(json!({"header": header, "rows": rows}))
             }
+            Command::WitnessGet { n } => Ok(witness::status(&self.w.cfg, n)),
             Command::Ping | Command::Subscribe { .. } | Command::Shutdown => Err(ApiError::new("internal", "not a device command")),
         }
     }

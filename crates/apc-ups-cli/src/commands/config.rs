@@ -5,10 +5,10 @@ use crate::ConfigCmd;
 use apc_ups::Error;
 use serde_json::{json, Value};
 
-/// Parse a command line value as a JSON scalar, falling back to a string.
+/// Parse a command line value as JSON (scalar, or an array for `witness.hosts`), else a string.
 fn parse_value(s: &str) -> Value {
     match serde_json::from_str::<Value>(s) {
-        Ok(v) if !v.is_array() && !v.is_object() => v,
+        Ok(v) if !v.is_object() => v,
         _ => Value::String(s.to_string()),
     }
 }
@@ -47,7 +47,7 @@ pub fn run(action: ConfigCmd) -> Result<(), Error> {
         ConfigCmd::Get { key: None } => {
             let v = c.call("config_get", Value::Null)?;
             println!("# {}", show(&v["config_path"]));
-            for sec in ["record", "daemon"] {
+            for sec in ["record", "daemon", "witness"] {
                 println!("[{sec}]");
                 for (k, x) in v[sec].as_object().into_iter().flatten() {
                     println!("{k:<16} = {}", x);
@@ -88,7 +88,9 @@ mod tests {
         assert_eq!(parse_value("true"), json!(true));
         assert_eq!(parse_value("\"x\""), json!("x"));
         assert_eq!(parse_value("interval"), json!("interval"));
-        assert_eq!(parse_value("[1]"), json!("[1]"));
+        // the one array key (`witness.hosts`) must be settable; the daemon rejects an array elsewhere
+        assert_eq!(parse_value("[\"a=1.1.1.1:80\"]"), json!(["a=1.1.1.1:80"]));
+        assert_eq!(parse_value("{\"a\":1}"), json!("{\"a\":1}"));
         assert_eq!(parse_value("~/a b"), json!("~/a b"));
     }
 }

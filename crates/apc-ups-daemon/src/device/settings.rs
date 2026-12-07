@@ -23,6 +23,8 @@ impl State {
         self.configure_writers();
         self.det.set_voltage_delta(cfg.record.voltage_delta_v);
         crate::set_log_level(cfg.daemon.log_level);
+        // `[witness]` is live too: the task starts, stops or re-reads its settings on every change.
+        let _ = self.w.shared.witness.send(Some(crate::witness::settings(&cfg)));
         let now = Instant::now();
         if cfg.record != old.record {
             self.next_interval = now;

@@ -8,6 +8,7 @@ use crate::device::{self, Factory, Message, Request, Shared, Worker};
 use crate::ipc::{self, Listener};
 use crate::protocol::{err_response, ok_response, parse_request, ApiError, Command};
 use crate::record::{self, RecordSink, WriterConfig};
+use crate::witness;
 use crate::{log, log_warn};
 use serde_json::json;
 use std::path::PathBuf;
@@ -50,6 +51,8 @@ pub struct Daemon {
     accept: tokio::task::JoinHandle<()>,
     sink: RecordSink,
     writer: tokio::task::JoinHandle<()>,
+    witness: watch::Sender<Option<witness::Settings>>,
+    witness_task: tokio::task::JoinHandle<()>,
 }
 
 impl Daemon {
@@ -68,7 +71,10 @@ impl Daemon {
             RecordSink::new(writer_config(&cfg))
         };
         let writer = record::spawn(sink_rx);
-        let shared = Shared::new(sink.clone());
+        // The witness follows `[witness]`: the device thread publishes new settings, this task probes.
+        let (witness_tx, witness_rx) = watch::channel(Some(witness::settings(&cfg)));
+        let witness_task = witness::spawn(witness_rx);
+        let shared = Shared::new(sink.clone(), witness_tx.clone());
         let (tx, rx) = mpsc::unbounded_channel::<Request>();
         let worker = Worker { factory: opts.factory, cfg, cfg_path: Some(opts.config_path), rx, shared: shared.clone() };
         let st = stop.clone();
@@ -77,7 +83,7 @@ impl Daemon {
         // Set by a client's `shutdown` request; the main loop watches it the way it watches SIGTERM.
         let (stop_request, _) = watch::channel(false);
         let accept = tokio::spawn(accept_loop(listener, tx.clone(), shared, shutdown_rx, stop_request.clone()));
-        Ok(Daemon { stop, tx, shutdown, stop_request, device, accept, sink, writer })
+        Ok(Daemon { stop, tx, shutdown, stop_request, device, accept, sink, writer, witness: witness_tx, witness_task })
     }
 
     /// A receiver that fires when a client asks the daemon to shut down (`shutdown` request).
@@ -109,6 +115,9 @@ impl Daemon {
             log_warn(&format!("record writer did not finish cleanly: {e}"));
         }
         let _ = self.writer.await;
+        // The witness writes at most one small row per tick: let it stop between two of them.
+        let _ = self.witness.send(None);
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.witness_task).await;
         log("stopped");
     }
 }

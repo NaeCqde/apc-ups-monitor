@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::watch;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use std::time::{Duration, Instant};
 
@@ -58,11 +59,13 @@ pub struct Shared {
     pub snapshot_subs: AtomicUsize,
     /// Recording sink: the device thread offers, the async writer persists.
     pub record: RecordSink,
+    /// Witness settings: the device thread publishes (live config), the witness task follows.
+    pub witness: watch::Sender<Option<crate::witness::Settings>>,
 }
 
 impl Shared {
     /// Fresh state.
-    pub fn new(record: RecordSink) -> Arc<Self> {
+    pub fn new(record: RecordSink, witness: watch::Sender<Option<crate::witness::Settings>>) -> Arc<Self> {
         Arc::new(Self {
             connected: AtomicBool::new(false),
             started: Instant::now(),
@@ -70,6 +73,7 @@ impl Shared {
             event_subs: AtomicUsize::new(0),
             snapshot_subs: AtomicUsize::new(0),
             record,
+            witness,
         })
     }
 }

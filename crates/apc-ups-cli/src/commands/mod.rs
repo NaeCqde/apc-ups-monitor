@@ -8,3 +8,4 @@ pub mod record;
 pub mod set_cmd;
 pub mod status;
 pub mod watch;
+pub mod witness;

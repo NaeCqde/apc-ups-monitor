@@ -90,6 +90,41 @@ pub const KEYS: &[KeySpec] = &[
         live: false,
         about: "socket path (--socket and $APC_UPS_SOCKET win)",
     },
+    KeySpec {
+        key: "witness.enabled",
+        ty: "boolean",
+        range: "true|false",
+        live: true,
+        about: "probe witness.hosts every interval_s (opt-in)",
+    },
+    KeySpec {
+        key: "witness.interval_s",
+        ty: "number",
+        range: ">= 0.1",
+        live: true,
+        about: "seconds between two probe rounds",
+    },
+    KeySpec {
+        key: "witness.timeout_ms",
+        ty: "integer",
+        range: ">= 10",
+        live: true,
+        about: "timeout of one TCP probe",
+    },
+    KeySpec {
+        key: "witness.hosts",
+        ty: "array",
+        range: "[\"name=host:port\"]",
+        live: true,
+        about: "probed hosts; name is the CSV column",
+    },
+    KeySpec {
+        key: "witness.dir",
+        ty: "string",
+        range: "path, empty = <record.dir>/witness",
+        live: true,
+        about: "folder of the witness CSVs (one per local date)",
+    },
 ];
 
 /// Why a removed key cannot be set (None for every other key).
@@ -150,8 +185,12 @@ impl Config {
             .iter()
             .find(|k| k.key == key)
             .ok_or_else(|| format!("unknown config key `{key}` (see `config list`)"))?;
-        if value.is_array() || value.is_object() {
+        // `witness.hosts` is the one key whose value is a JSON array; every other key is a scalar.
+        if (value.is_array() || value.is_object()) && !(value.is_array() && spec.ty == "array") {
             return Err(format!("value for {key} must be a JSON scalar"));
+        }
+        if spec.ty == "array" && !value.is_array() {
+            return Err(format!("invalid value for {key} ({}: {}): expected a JSON array", spec.ty, spec.range));
         }
         let (section, name) = key.split_once('.').ok_or_else(|| "bad key".to_string())?;
         let mut v = self.json();
@@ -197,6 +236,7 @@ impl Config {
         json!({
             "record": self.json()["record"],
             "daemon": self.json()["daemon"],
+            "witness": self.json()["witness"],
             "config_path": path.map(|p| p.display().to_string()),
             "restart_required_keys": restart_keys(),
             "keys": keys,
@@ -239,6 +279,13 @@ mod tests {
             .unwrap_err()
             .contains("record.mode"));
         assert!(c.set("record.mode", json!(3)).is_err());
+        // `witness.hosts` is the one array key; everything else stays a scalar
+        assert_eq!(c.set("witness.hosts", json!(["a=1.1.1.1:80"])).unwrap().witness.hosts.len(), 1);
+        assert!(c.set("witness.hosts", json!("a=1.1.1.1:80")).unwrap_err().to_string().contains("JSON array"));
+        assert!(c.set("witness.hosts", json!({"a": 1})).unwrap_err().to_string().contains("scalar"));
+        assert!(c.set("witness.enabled", json!([true])).unwrap_err().to_string().contains("scalar"));
+        assert!(c.set("witness.timeout_ms", json!(1)).unwrap_err().contains(">= 10"));
+        assert!(c.set("witness.enabled", json!("yes")).is_err());
         assert!(c.set("record.interval_s", json!("fast")).is_err());
         assert!(c
             .set("record.interval_s", json!(0.01))
@@ -285,5 +332,7 @@ mod tests {
         assert_eq!(v["keys"].as_array().unwrap().len(), KEYS.len());
         assert_eq!(v["restart_required_keys"], json!(["daemon.socket"]));
         assert_eq!(v["daemon"]["reconnect_s"], json!(2.0));
+        assert_eq!(v["witness"]["enabled"], json!(false));
+        assert_eq!(v["witness"]["timeout_ms"], json!(400));
     }
 }

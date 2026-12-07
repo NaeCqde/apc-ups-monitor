@@ -98,6 +98,11 @@ pub enum Command {
         /// `records` or `events`.
         which: String,
     },
+    /// Witness setup (from the config) plus today's file, its row count and the last rows.
+    WitnessGet {
+        /// Row count.
+        n: usize,
+    },
 }
 
 /// Parse a request object into `(id, command)`. The id is returned even when the command is bad.
@@ -140,6 +145,9 @@ fn parse_command(v: &Value) -> Result<Command, ApiError> {
         "log_tail" => Command::LogTail {
             n: obj.get("n").map_or(Ok(20), |x| x.as_u64().map(|n| n as usize).ok_or_else(|| ApiError::new("bad_request", "\"n\" must be a non-negative integer")))?,
             which: obj.get("which").and_then(Value::as_str).unwrap_or("records").to_string(),
+        },
+        "witness_get" => Command::WitnessGet {
+            n: obj.get("n").map_or(Ok(10), |x| x.as_u64().map(|n| n as usize).ok_or_else(|| ApiError::new("bad_request", "\"n\" must be a non-negative integer")))?,
         },
         other => return Err(ApiError::new("unknown_cmd", format!("unknown command: {other}"))),
     })

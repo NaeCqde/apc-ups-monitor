@@ -10,6 +10,7 @@ pub mod ipc;
 pub mod protocol;
 pub mod record;
 pub mod server;
+pub mod witness;
 
 use config::LogLevel;
 use std::io::Write;

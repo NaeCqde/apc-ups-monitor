@@ -8,7 +8,7 @@ mod launchd;
 
 use apc_ups::Error;
 use clap::{Parser, Subcommand, ValueEnum};
-use commands::{config, dump, events, list, record, set_cmd, status, watch};
+use commands::{config, dump, events, list, record, set_cmd, status, watch, witness};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -65,6 +65,12 @@ enum Cmd {
         /// How many past events to show first
         #[arg(long, short, default_value_t = 20)]
         n: usize,
+    },
+    /// Show the host probe setup and today's rows (the `[witness]` feature)
+    Witness {
+        /// How many rows to print
+        #[arg(long, default_value_t = 10)]
+        tail: usize,
     },
     /// Set a settable field (WRITES to the UPS)
     Set {
@@ -169,6 +175,7 @@ fn run(cli: Cli) -> Result<(), Error> {
         Cmd::Config { action } => config::run(action),
         Cmd::Daemon { action } => daemon_cmd::run(action),
         Cmd::Events { follow, n } => events::run(follow, n),
+        Cmd::Witness { tail } => witness::run(tail),
         Cmd::Set { field, value, yes } => set_cmd::set(direct, field, value, yes),
         Cmd::Test { kind, yes } => set_cmd::test(direct, kind, yes),
         Cmd::Beep { mode, yes } => set_cmd::beep(direct, mode, yes),

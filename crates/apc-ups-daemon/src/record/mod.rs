@@ -11,6 +11,7 @@ mod sink;
 mod writer_async;
 
 pub use csv::{csv_escape, iso, parse_csv_line, tail};
+pub use daily::DailyFile;
 pub use migrate::migrate_legacy;
 pub use sink::{Msg, RecordSink, RecordStats, SinkReceiver, WriterConfig};
 pub use writer_async::{await_reply, spawn};
