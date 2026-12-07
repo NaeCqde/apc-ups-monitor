@@ -196,10 +196,12 @@ hosts = ["gw=192.168.0.1:80", "win=100.67.47.92:22", "inet=1.1.1.1:443"]   # see
 - All hosts are probed concurrently; a round is scheduled from the end of the previous one, so rows are never closer
   than `interval_s`.
 - The log gets one warning line only when the alive set changes (`witness: win stopped answering (no answer in 400 ms; still up: gw)`).
-- **macOS**: a daemon started by launchd has no Local Network permission and its connects to LAN hosts fail at once
-  with `EHOSTUNREACH` (`DEBUG witness: win no answer (HostUnreachable: ...)`), while the default gateway, loopback and
-  Tailscale addresses work. Probe LAN devices by their Tailscale address there, or keep to the gateway plus an
-  internet address. Measured 2026-12-07; the table is in `SPEC-WITNESS.md`. Linux and Windows have no such limit.
+- **macOS**: a daemon started by launchd needs the Local Network permission. Until it is allowed, connects to LAN
+  hosts fail at once with `EHOSTUNREACH` (`witness: win no answer (HostUnreachable: ...)`); the default gateway,
+  loopback and Tailscale addresses work regardless, so a blocked daemon looks half-alive. The system asks once
+  (allow it): the permission then sticks for the program `daemon install` signed. A fresh ad-hoc `cargo build` copy
+  stays blocked, and the log repeats the advice once per host until it answers. Measured 2026-12-07; the table is in
+  `SPEC-WITNESS.md`. Linux and Windows have no such limit.
 - `apc-ups-monitor witness [--tail 10]` prints the effective setup, today's file, its row count and the last rows.
   Full details: `SPEC-WITNESS.md`.
 

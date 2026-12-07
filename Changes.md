@@ -17,20 +17,32 @@ UPS の出力が落ちたときに**どの機器が落ちたか**を残す、`[w
 
 ## 実機で分かったこと(重要)
 
-**launchd から起動したデーモンは、LAN のホストに到達できません。** 2026-12-07、同じ秒に端末から `nc` すると成功するのに、デーモンは即座に `HostUnreachable: No route to host (os error 65)` で失敗しました。
+**launchd から起動したデーモンは、許可されるまで LAN のホストに到達できません。** 2026-12-07、同じ秒に端末から `nc` すると成功するのに、デーモンは即座に `HostUnreachable: No route to host (os error 65)` で失敗しました。
 
-| 宛先 | 端末から | launchd のデーモンから |
-|---|---|---|
-| 192.168.0.1:80(既定ゲートウェイ) | 生存 | 生存 1 ms |
-| 192.168.0.22:7000(Mac 自身) | 生存 | 生存 0 ms |
-| 192.168.0.17:80(他の LAN 機器) | 生存 | `-` HostUnreachable |
-| 192.168.0.29:22(Windows PC) | 生存 | `-` HostUnreachable |
-| 100.67.47.92:22(同じ PC を Tailscale 経由) | 生存 | 生存 0 ms |
-| 1.1.1.1:443 | 生存 | 生存 8〜17 ms |
+| 宛先 | 端末から | 許可前のデーモン | 許可後 |
+|---|---|---|---|
+| 192.168.0.1:80(既定ゲートウェイ) | 生存 | 生存 1 ms | 生存 |
+| 192.168.0.22:7000(Mac 自身) | 生存 | 生存 0 ms | 生存 |
+| 192.168.0.17:80(他の LAN 機器) | 生存 | `-` HostUnreachable | 生存 0〜1 ms |
+| 192.168.0.29:22(Windows PC の LAN) | 生存 | `-` HostUnreachable | 生存 |
+| 100.67.47.92:22(同じ PC を Tailscale 経由) | 生存 | 生存 0 ms | 生存 |
+| 1.1.1.1:443 | 生存 | 生存 8〜17 ms | 生存 |
 
-これは macOS のローカルネットワークのプライバシー制御です。launchd の常駐プロセスには許可を与える手段がなく(プロンプトも設定の項目も出ない)、LAN 宛ての接続はタイムアウトせず即座に `EHOSTUNREACH` になります。ゲートウェイとループバック、そして `utun`(Tailscale)は制限されません。
+これは macOS のローカルネットワークのプライバシー制御です。許可が無いと、LAN 宛ての接続はタイムアウトせず即座に `EHOSTUNREACH` になります。一方、ゲートウェイ・ループバック・`utun`(Tailscale)は影響を受けません。そのため「半分生きている」ように見えます(2026-12-07 にこの誤読で一度、対策を間違えました)。
 
-対策として、macOS では **LAN の機器を Tailscale のアドレスで指定**します(今の設定は `gw=192.168.0.1:80` / `win=100.67.47.92:22` / `inet=1.1.1.1:443`)。Linux と Windows にはこの制限がありません。
+**常駐でも許可できます。** システムが一度だけ「apc-ups-monitor がローカルネットワーク上のデバイスの検索を求めています」と尋ね、許可するとシステム設定の「プライバシーとセキュリティ > ローカルネットワーク」に項目が残りました。デーモンを再起動しなくても、その後の探査は 0〜1 ms で通っています。
+
+**許可はコード署名に紐づきます。** 許可後、`daemon install` が署名した導入版(識別子 `quest.nae.apc-ups-monitor-daemon`)と `quest.nae.apc-ups-monitor.app` の両方が LAN に届きましたが、`cargo build` 直後のコピーを `/tmp` から動かすと(ad-hoc 署名)`HostUnreachable` のままでした。したがって `apc-ups-monitor daemon install`(ローカル署名で署名する)で導入し、出たプロンプトを一度許可するのが正解です。
+
+CSV には `-` しか残らないので、経路系の失敗は**その場で1回だけ**警告にしました(そのホストがまた答えるまで再掲しません)。
+
+```
+WARN witness: win no answer (HostUnreachable: No route to host (os error 65)); macOS may be blocking Local Network access: allow apc-ups-monitor in System Settings > Privacy & Security > Local Network, or use its Tailscale address
+```
+
+本物の電源断はタイムアウト(`no answer in 400 ms`)になり、ポートを開けていないだけの機械はリセットが返る(`ConnectionRefused` = 生存)ので、区別できます。Linux と Windows にはこの制限がありません。
+
+対策として、macOS では LAN の機器も指定できます(今の設定は `gw=192.168.0.1:80` / `win=192.168.0.29:22` / `tail=100.67.47.92:22` / `inet=1.1.1.1:443`)。Linux と Windows にはこの制限がありません。
 
 **Windows では「拒否」が約2秒遅れます。** 閉じたポートへの非同期 connect は、Windows 11 の実機で測ると約 2 秒たってからリセットが返りました(同期の connect なら即座に拒否されます)。既定の `timeout_ms = 400` では閉じたポートは `-` になるので、Windows のホストには実際に開いているポートを指定します。テストはこの差を吸収するように分けました。
 

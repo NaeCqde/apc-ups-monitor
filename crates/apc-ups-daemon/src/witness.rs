@@ -105,11 +105,13 @@ async fn run(mut rx: watch::Receiver<Option<Settings>>) {
         }
         let mut ticker = tokio::time::interval(s.interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Hosts already given the Local Network advice, so it is said once and not every second.
+        let mut hinted: BTreeSet<String> = BTreeSet::new();
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
                     let Some((_, f)) = file.as_mut() else { return };
-                    if let Err(e) = tick(f, &s, &mut prev, Local::now()).await {
+                    if let Err(e) = tick(f, &s, &mut prev, &mut hinted, Local::now()).await {
                         log_warn(&format!("witness: write to {} failed: {e}", s.dir.display()));
                     }
                 }
@@ -129,7 +131,13 @@ async fn run(mut rx: watch::Receiver<Option<Settings>>) {
 }
 
 /// Probe every host once and append the row stamped `at`.
-async fn tick(file: &mut DailyFile, s: &Settings, prev: &mut Option<Alive>, at: DateTime<Local>) -> io::Result<()> {
+async fn tick(
+    file: &mut DailyFile,
+    s: &Settings,
+    prev: &mut Option<Alive>,
+    hinted: &mut BTreeSet<String>,
+    at: DateTime<Local>,
+) -> io::Result<()> {
     let probes = round(&s.hosts, s.timeout).await;
     let ms: Vec<Option<u32>> = probes.iter().map(|p| p.ms).collect();
     let (header, line) = row(&s.hosts, &ms, at);
@@ -139,8 +147,15 @@ async fn tick(file: &mut DailyFile, s: &Settings, prev: &mut Option<Alive>, at: 
     // Debug detail on every silent host: the CSV only has `-`, and the reason (timeout, refused,
     // unreachable) is what separates a dead machine from a dropping firewall.
     for (h, p) in s.hosts.iter().zip(&probes) {
-        if let Some(why) = &p.why {
-            log_debug(&format!("witness: {} no answer ({why})", h.name));
+        let Some(why) = &p.why else {
+            hinted.remove(&h.name);
+            continue;
+        };
+        log_debug(&format!("witness: {} no answer ({why})", h.name));
+        if let Some(hint) = route_hint(why) {
+            if hinted.insert(h.name.clone()) {
+                log_warn(&format!("witness: {} no answer ({why}); {hint}", h.name));
+            }
         }
     }
     note_changes(s, &probes, prev);
@@ -184,6 +199,18 @@ async fn probe(h: &HostSpec, timeout: Duration) -> Probe {
         Ok(Err(e)) => Probe { ms: None, why: Some(format!("{:?}: {e}", e.kind())) },
         Err(_) => Probe { ms: None, why: Some(format!("no answer in {} ms", timeout.as_millis())) },
     }
+}
+
+/// Advice for a failure that macOS's Local Network privacy control often causes: the probe to a
+/// LAN address is refused at once with `EHOSTUNREACH` and the CSV cell is only `-`. Measured
+/// 2026-12-07: the first probe of a signed launchd job was refused; after the one-time Allow in the
+/// system prompt (the entry stays in System Settings) the same probe answered in 0 ms.
+fn route_hint(why: &str) -> Option<&'static str> {
+    let route_shaped = ["HostUnreachable", "NetworkUnreachable", "Unreachable", "AddrNotAvailable"].iter().any(|k| why.contains(k));
+    (cfg!(target_os = "macos") && route_shaped).then_some(
+        "macOS may be blocking Local Network access: allow apc-ups-monitor in System Settings > Privacy & Security > Local \
+         Network, or use its Tailscale address",
+    )
 }
 
 /// Header line and one row (both without the newline) for these results.
@@ -286,7 +313,7 @@ mod tests {
         let (up, refused) = (format!("up=127.0.0.1:{open}"), format!("closed=127.0.0.1:{closed}"));
         let s = cfg(d.path(), vec![up.as_str(), refused.as_str(), "dead=192.0.2.1:80"]);
         let mut f = DailyFile::new(s.dir.clone(), PREFIX);
-        tick(&mut f, &s, &mut None, Local::now()).await.unwrap();
+        tick(&mut f, &s, &mut None, &mut BTreeSet::new(), Local::now()).await.unwrap();
 
         let path = d.path().join(format!("witness-{}.csv", Local::now().format("%Y-%m-%d")));
         assert_eq!(f.current(), Some(path.as_path()));
@@ -313,9 +340,9 @@ mod tests {
         let mut f = DailyFile::new(s.dir.clone(), PREFIX);
         let day1 = Local.with_ymd_and_hms(2026, 11, 29, 23, 59, 59).unwrap();
         let day2 = Local.with_ymd_and_hms(2026, 11, 30, 0, 0, 1).unwrap();
-        tick(&mut f, &s, &mut None, day1).await.unwrap();
-        tick(&mut f, &s, &mut None, day1 + chrono::Duration::milliseconds(500)).await.unwrap();
-        tick(&mut f, &s, &mut None, day2).await.unwrap();
+        tick(&mut f, &s, &mut None, &mut BTreeSet::new(), day1).await.unwrap();
+        tick(&mut f, &s, &mut None, &mut BTreeSet::new(), day1 + chrono::Duration::milliseconds(500)).await.unwrap();
+        tick(&mut f, &s, &mut None, &mut BTreeSet::new(), day2).await.unwrap();
         let p1 = d.path().join("witness-2026-11-29.csv");
         let p2 = d.path().join("witness-2026-11-30.csv");
         assert!(p1.exists() && p2.exists(), "{:?}", std::fs::read_dir(d.path()).unwrap().collect::<Vec<_>>());
@@ -335,8 +362,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut f = DailyFile::new(d.path().to_path_buf(), PREFIX);
         let at = Local.with_ymd_and_hms(2026, 11, 30, 1, 0, 0).unwrap();
-        tick(&mut f, &cfg(d.path(), vec!["a=127.0.0.1:1"]), &mut None, at).await.unwrap();
-        tick(&mut f, &cfg(d.path(), vec!["a=127.0.0.1:1", "b=127.0.0.1:1"]), &mut None, at).await.unwrap();
+        tick(&mut f, &cfg(d.path(), vec!["a=127.0.0.1:1"]), &mut None, &mut BTreeSet::new(), at).await.unwrap();
+        tick(&mut f, &cfg(d.path(), vec!["a=127.0.0.1:1", "b=127.0.0.1:1"]), &mut None, &mut BTreeSet::new(), at).await.unwrap();
         let day = "witness-2026-11-30";
         assert_eq!(std::fs::read_to_string(d.path().join(format!("{day}.csv"))).unwrap().lines().next(), Some("timestamp,a"));
         assert_eq!(std::fs::read_to_string(d.path().join(format!("{day}-2.csv"))).unwrap().lines().next(), Some("timestamp,a,b"));
@@ -354,6 +381,16 @@ mod tests {
         let other = cfg(std::path::Path::new("/tmp"), vec!["c=1.1.1.1:1"]);
         note_changes(&other, &probes(&[None]), &mut prev);
         assert!(prev.as_ref().unwrap().alive.is_empty());
+    }
+
+    #[test]
+    fn route_hint_only_for_route_shaped_failures() {
+        // On macOS a route-shaped failure may be the Local Network control, so it gets the advice;
+        // anywhere else (or for a timeout / a refusal) there is nothing to say.
+        let route = route_hint("HostUnreachable: No route to host (os error 65)");
+        assert_eq!(route.is_some(), cfg!(target_os = "macos"));
+        assert!(route_hint("no answer in 400 ms").is_none());
+        assert!(route_hint("ConnectionReset").is_none());
     }
 
     #[test]

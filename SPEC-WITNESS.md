@@ -57,26 +57,40 @@ hosts = ["gw=192.168.0.1:80", "win=100.67.47.92:22", "inet=1.1.1.1:443"]
   name=host:port)``, and the config is not changed.
 - With `hosts = []` and `enabled = true` the daemon writes nothing and says so once in the log.
 
-## macOS: a launchd daemon cannot reach LAN hosts (Local Network permission)
+## macOS: the Local Network permission (one Allow, then it sticks)
+
 Measured 2026-12-07 on the real machine, daemon started by launchd (`ProcessType=Interactive`), same host and second
-as `nc` from a terminal:
+as `nc` from a terminal, **before** the permission was granted:
 
-| probed | from the terminal | from the launchd daemon |
-|---|---|---|
-| `192.168.0.1:80` (default gateway) | alive | alive, 1 ms |
-| `192.168.0.22:7000` (the Mac itself) | alive | alive, 0 ms |
-| `192.168.0.17:80` (other LAN device) | alive | `-` `HostUnreachable: No route to host (os error 65)` |
-| `192.168.0.29:22` (the Windows PC) | alive | `-` `HostUnreachable: No route to host (os error 65)` |
-| `100.67.47.92:22` (the same PC over Tailscale) | alive | alive, 0 ms |
-| `1.1.1.1:443` | alive | alive, 8-17 ms |
+| probed | from the terminal | from the launchd daemon (not yet allowed) | after Allow |
+|---|---|---|---|
+| `192.168.0.1:80` (default gateway) | alive | alive, 1 ms | alive |
+| `192.168.0.22:7000` (the Mac itself) | alive | alive, 0 ms | alive |
+| `192.168.0.17:80` (other LAN device) | alive | `-` `HostUnreachable: No route to host (os error 65)` | alive, 0-1 ms |
+| `192.168.0.29:22` (the Windows PC) | alive | `-` `HostUnreachable` | alive |
+| `100.67.47.92:22` (the same PC over Tailscale) | alive | alive, 0 ms | alive |
+| `1.1.1.1:443` | alive | alive, 8-17 ms | alive |
 
-This is macOS's Local Network privacy: a launchd agent has no way to be granted it (no GUI prompt, no entry to
-toggle), so its connects to LAN hosts fail at once with `EHOSTUNREACH` instead of timing out. The default gateway
-and loopback keep working, and anything over `utun` (Tailscale) is not "local network" and works.
+That is macOS's Local Network privacy control: without the permission, connects to LAN addresses are refused at
+once with `EHOSTUNREACH` instead of timing out, while the default gateway, loopback and anything over `utun`
+(Tailscale) keep working. A daemon can therefore look half-alive: `gw` and `tail` answer, `win` on its LAN address
+is `-`.
 
-**So on macOS probe LAN devices by their Tailscale address**, or keep to `gw` + `inet`. `EHOSTUNREACH` in the debug
-log (`DEBUG witness: win no answer (HostUnreachable: ...)`) is the signature; a real power loss looks like a timeout
-instead. On Linux/Windows there is no such restriction, so plain LAN addresses work there.
+**The permission is reachable for a launchd job** - the system asked once ("apc-ups-monitor would like to find and
+connect to devices on your local network"), the answer was Allow, and the entry stayed under System Settings >
+Privacy & Security > Local Network. The same probes then answered in 0-1 ms without restarting the daemon.
+
+**It follows the code signature.** After the Allow, the installed copy signed by `daemon install` (identifier
+`quest.nae.apc-ups-monitor-daemon`) and a `quest.nae.apc-ups-monitor.app` bundle both reached the LAN, while a fresh
+`cargo build` copy run from `/tmp` (ad-hoc, linker-signed) kept getting `HostUnreachable`. So install with
+`apc-ups-monitor daemon install` (it signs with `gh-updater local signing`, never ad-hoc) and allow the one prompt.
+
+Since the CSV only has `-`, the daemon says a route-shaped failure out loud, once per host until it answers again:
+`WARN witness: win no answer (HostUnreachable: No route to host (os error 65)); macOS may be blocking Local Network
+access: allow apc-ups-monitor in System Settings > Privacy & Security > Local Network, or use its Tailscale address`.
+A real power loss looks like a timeout (`no answer in 400 ms`) instead, and a machine that is up with nothing
+listening on that port answers with a reset (`ConnectionRefused` = alive). On Linux/Windows there is no such
+restriction, so plain LAN addresses work there.
 
 ## File format
 `<dir>/witness-YYYY-MM-DD.csv`, one file per **local** date of the row (the same `record::daily::DailyFile` code the
