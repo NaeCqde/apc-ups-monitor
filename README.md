@@ -120,18 +120,18 @@ apc-ups-monitor config set witness.hosts '["router=192.168.0.1:80", "win=192.168
 | key | type | range | default | live |
 |---|---|---|---|---|
 | `record.mode` | string | `interval\|event\|both\|off` | `both` | yes |
-| `record.interval_s` | number | >= 0.1 | 1.0 | yes |
-| `record.event_poll_ms` | integer | >= 10 | 100 | yes |
+| `record.interval_s` | number | 0.1..86400 | 1.0 | yes |
+| `record.event_poll_ms` | integer | 10..86400000 | 100 | yes |
 | `record.dir` | string | non-empty, `~` expanded | `~/Library/Logs/apc-ups` | yes |
 | `record.voltage_delta_v` | number | > 0 | 2.0 | yes |
 | `daemon.reconnect_s` | number | 0.1..3600 | 2.0 | yes |
 | `daemon.fsync` | boolean | | true | yes |
-| `daemon.fsync_interval_s` | number | >= 0.1 | 5.0 | yes |
+| `daemon.fsync_interval_s` | number | 0.1..86400 | 5.0 | yes |
 | `daemon.log_level` | string | `warn\|info\|debug` | `info` | yes |
 | `daemon.socket` | string | path, empty = default | empty | no (restart; `--socket` and `$APC_UPS_SOCKET` win) |
 | `witness.enabled` | boolean | | false | yes |
-| `witness.interval_s` | number | >= 0.1 | 1.0 | yes |
-| `witness.timeout_ms` | integer | >= 10 | 400 | yes |
+| `witness.interval_s` | number | 0.1..86400 | 1.0 | yes |
+| `witness.timeout_ms` | integer | 10..86400000 | 400 | yes |
 | `witness.hosts` | array | `["name=host:port"]`, unique names | `[]` | yes |
 | `witness.dir` | string | path, empty = `<record.dir>/witness` | empty | yes |
 

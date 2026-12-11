@@ -3,7 +3,7 @@
 //! The witness probes a few LAN hosts every second while the daemon runs, so the CSV shows which
 //! devices lost power when the UPS output failed (see SPEC-WITNESS.md).
 
-use super::{expand_tilde, Config};
+use super::{expand_tilde, Config, MAX_MS, MAX_SECONDS};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -75,11 +75,11 @@ impl Default for WitnessConfig {
 impl WitnessConfig {
     /// Reject values the witness task cannot honour.
     pub fn validate(&self) -> Result<(), String> {
-        if !self.interval_s.is_finite() || self.interval_s < 0.1 {
-            return Err("interval_s must be >= 0.1".into());
+        if !self.interval_s.is_finite() || self.interval_s < 0.1 || self.interval_s > MAX_SECONDS {
+            return Err("interval_s must be >= 0.1 and <= 86400".into());
         }
-        if self.timeout_ms < 10 {
-            return Err("timeout_ms must be >= 10".into());
+        if self.timeout_ms < 10 || self.timeout_ms > MAX_MS {
+            return Err("timeout_ms must be >= 10 and <= 86400000".into());
         }
         self.hosts_parsed()?;
         Ok(())

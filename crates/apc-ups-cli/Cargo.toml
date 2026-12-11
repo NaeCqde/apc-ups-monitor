@@ -15,7 +15,7 @@ apc-ups-core = { path = "../apc-ups-core" }
 apc-ups-daemon = { path = "../apc-ups-daemon" }
 clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-serde_json = "1"
+serde_json = "1.0.157"
 
 # launchd.rs (macOS) uses kill(2); nothing else here is Unix specific.
 [target.'cfg(unix)'.dependencies]

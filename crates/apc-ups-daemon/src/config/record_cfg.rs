@@ -1,6 +1,6 @@
 //! `[record]` table and the recording mode.
 
-use super::expand_tilde;
+use super::{expand_tilde, MAX_MS, MAX_SECONDS};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -70,11 +70,11 @@ fn default_dir() -> String {
 impl RecordConfig {
     /// Reject values the daemon cannot honour.
     pub fn validate(&self) -> Result<(), String> {
-        if !self.interval_s.is_finite() || self.interval_s < 0.1 {
-            return Err("interval_s must be >= 0.1".into());
+        if !self.interval_s.is_finite() || self.interval_s < 0.1 || self.interval_s > MAX_SECONDS {
+            return Err("interval_s must be >= 0.1 and <= 86400".into());
         }
-        if self.event_poll_ms < 10 {
-            return Err("event_poll_ms must be >= 10".into());
+        if self.event_poll_ms < 10 || self.event_poll_ms > MAX_MS {
+            return Err("event_poll_ms must be >= 10 and <= 86400000".into());
         }
         if !self.voltage_delta_v.is_finite() || self.voltage_delta_v <= 0.0 {
             return Err("voltage_delta_v must be > 0".into());

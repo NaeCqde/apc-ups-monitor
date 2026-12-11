@@ -14,7 +14,7 @@ apc-ups-core = { path = "../apc-ups-core" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 tokio = { version = "1", features = ["rt", "net", "io-util", "fs", "sync", "time", "signal", "macros"] }
 toml = "0.8"
 
