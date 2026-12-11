@@ -72,9 +72,17 @@ impl Config {
             create_config_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let tmp = path.with_extension("toml.tmp");
+        // A stale temp file from a crash is replaced. `remove_file` never follows a symlink, so a link
+        // planted in a shared directory is removed instead of its target, and `create_new` then refuses
+        // anything that appears between the two calls.
+        match std::fs::remove_file(&tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", tmp.display())),
+        }
         let write = |tmp: &Path| -> std::io::Result<()> {
             use std::io::Write;
-            let mut f = std::fs::File::create(tmp)?;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
             f.write_all(self.to_toml().as_bytes())?;
             f.sync_all()
         };
@@ -113,5 +121,22 @@ mod tests {
         std::fs::write(&p, "[record]\nmode = \"zzz\"").unwrap();
         assert!(Config::load(&p).is_err());
         assert!(Config::load(&d.path().join("missing.toml")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_at_the_temp_path_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.toml");
+        let victim = d.path().join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        // The old code opened the temp path with `File::create`, which follows this link and would
+        // truncate the victim.
+        symlink(&victim, p.with_extension("toml.tmp")).unwrap();
+        Config::default().set("record.mode", json!("off")).unwrap().save(&p).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert_eq!(Config::load(&p).unwrap().record.mode, crate::config::Mode::Off);
+        assert!(!p.with_extension("toml.tmp").exists(), "the temporary file is renamed away");
     }
 }

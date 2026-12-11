@@ -33,8 +33,8 @@ false` (the default) means the daemon never opens a socket and never writes a fi
 | key | type | range | default | live |
 |---|---|---|---|---|
 | `witness.enabled` | boolean | | `false` | yes |
-| `witness.interval_s` | number | >= 0.1 | `1.0` | yes |
-| `witness.timeout_ms` | integer | >= 10 | `400` | yes |
+| `witness.interval_s` | number | 0.1..86400 | `1.0` | yes |
+| `witness.timeout_ms` | integer | 10..86400000 | `400` | yes |
 | `witness.hosts` | array | `["name=host:port", ...]` | `[]` | yes |
 | `witness.dir` | string | path, `~` expanded | empty = `<record.dir>/witness` | yes |
 

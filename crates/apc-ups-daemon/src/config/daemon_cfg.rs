@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::MAX_SECONDS;
+
 /// Log verbosity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,8 +50,8 @@ impl DaemonConfig {
         if !self.reconnect_s.is_finite() || !(0.1..=3600.0).contains(&self.reconnect_s) {
             return Err("reconnect_s must be between 0.1 and 3600".into());
         }
-        if !self.fsync_interval_s.is_finite() || self.fsync_interval_s < 0.1 {
-            return Err("fsync_interval_s must be >= 0.1".into());
+        if !self.fsync_interval_s.is_finite() || self.fsync_interval_s < 0.1 || self.fsync_interval_s > MAX_SECONDS {
+            return Err("fsync_interval_s must be >= 0.1 and <= 86400".into());
         }
         Ok(())
     }

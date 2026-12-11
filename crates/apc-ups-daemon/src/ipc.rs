@@ -48,6 +48,45 @@ mod uds {
         builder.create(dir).map_err(|e| format!("{}: {e}", dir.display()))
     }
 
+    /// Bind at `path` without ever leaving a world-connectable socket behind.
+    ///
+    /// `UnixListener::bind` cannot set the mode and `chmod` after it would leave a short window in
+    /// which the socket has the umask's permissions (0755 by default). That matters when the socket
+    /// lives in a shared directory such as `/tmp`: another local user could connect in the window and
+    /// issue daemon requests. The socket is therefore created inside a fresh directory only the user
+    /// can enter (0700), given mode 0600 there and renamed into place once it is private.
+    fn bind_private(path: &Path) -> Result<UnixListener, String> {
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        // Short name (the temporary socket path must still fit the platform's sun_path limit).
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        for n in 0..32u32 {
+            let dir = parent.join(format!(".apc-{:x}-{:x}-{n}", std::process::id(), stamp));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("{}: {e}", dir.display())),
+            }
+            let tmp = dir.join("sock");
+            let res = (|| -> std::io::Result<UnixListener> {
+                let inner = UnixListener::bind(&tmp)?;
+                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+                // Never replace something that appeared meanwhile (another daemon, a file, a symlink).
+                if std::fs::symlink_metadata(path).is_ok() {
+                    return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the socket path appeared while binding"));
+                }
+                std::fs::rename(&tmp, path)?;
+                Ok(inner)
+            })();
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_dir(&dir);
+            return res.map_err(|e| format!("{}: {e}", path.display()));
+        }
+        Err(format!("{}: could not create a private temporary directory", path.display()))
+    }
+
     impl Listener {
         /// Create the socket, with its directory and the socket itself readable by the user only.
         pub async fn bind(path: &Path) -> Result<Self, String> {
@@ -69,8 +108,7 @@ mod uds {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("{}: {e}", path.display())),
             }
-            let inner = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
+            let inner = bind_private(path)?;
             Ok(Self { path: path.to_path_buf(), inner })
         }
 
@@ -123,6 +161,16 @@ mod uds {
             let listener = Listener::bind(&sock).await.unwrap();
             assert_eq!(mode(&parent), 0o755);
             assert_eq!(mode(&sock), 0o600);
+            listener.release();
+        }
+
+        #[tokio::test]
+        async fn no_temporary_directory_is_left_behind() {
+            let d = tempfile::tempdir().unwrap();
+            let sock = d.path().join("d.sock");
+            let listener = Listener::bind(&sock).await.unwrap();
+            let names: Vec<String> = std::fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            assert_eq!(names, vec!["d.sock".to_string()], "only the socket is left");
             listener.release();
         }
 

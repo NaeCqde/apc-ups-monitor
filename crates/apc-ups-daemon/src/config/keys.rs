@@ -30,14 +30,14 @@ pub const KEYS: &[KeySpec] = &[
     KeySpec {
         key: "record.interval_s",
         ty: "number",
-        range: ">= 0.1",
+        range: ">= 0.1, <= 86400",
         live: true,
         about: "seconds between interval rows",
     },
     KeySpec {
         key: "record.event_poll_ms",
         ty: "integer",
-        range: ">= 10",
+        range: ">= 10, <= 86400000",
         live: true,
         about: "status poll period for event detection",
     },
@@ -72,7 +72,7 @@ pub const KEYS: &[KeySpec] = &[
     KeySpec {
         key: "daemon.fsync_interval_s",
         ty: "number",
-        range: ">= 0.1",
+        range: ">= 0.1, <= 86400",
         live: true,
         about: "interval rows are synced at most this often (event rows always)",
     },
@@ -100,14 +100,14 @@ pub const KEYS: &[KeySpec] = &[
     KeySpec {
         key: "witness.interval_s",
         ty: "number",
-        range: ">= 0.1",
+        range: ">= 0.1, <= 86400",
         live: true,
         about: "seconds between two probe rounds",
     },
     KeySpec {
         key: "witness.timeout_ms",
         ty: "integer",
-        range: ">= 10",
+        range: ">= 10, <= 86400000",
         live: true,
         about: "timeout of one TCP probe",
     },

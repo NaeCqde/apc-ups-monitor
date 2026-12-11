@@ -15,6 +15,12 @@ pub use witness_cfg::{HostSpec, WitnessConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Longest interval (and timeout) a config value may ask for: a day, far above any real use and
+/// low enough that `Instant::now() + duration` cannot overflow on any platform.
+pub(crate) const MAX_SECONDS: f64 = 86_400.0;
+/// Same limit for the millisecond keys.
+pub(crate) const MAX_MS: u64 = 86_400_000;
+
 /// Whole file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,6 +99,30 @@ mod tests {
         assert!(Config::parse("[record]\nmode = \"sometimes\"").is_err());
         assert!(Config::parse("[record]\ninterval_s = 0.0").is_err());
         assert!(Config::parse("[record]\nevent_poll_ms = 1").is_err());
+    }
+
+    #[test]
+    fn rejects_intervals_that_could_not_become_a_safe_duration() {
+        // A huge value used to pass validation and then panic in `Duration::from_secs_f64` (or in
+        // `Instant + Duration`) inside the daemon: one `config set` could take the daemon down.
+        for text in [
+            "[record]\ninterval_s = 1e300\n",
+            "[record]\nevent_poll_ms = 9223372036854775807\n",
+            "[daemon]\nfsync_interval_s = 1e300\n",
+            "[witness]\ninterval_s = 1e300\n",
+            "[witness]\ntimeout_ms = 9223372036854775807\n",
+        ] {
+            let e = Config::parse(text).unwrap_err();
+            assert!(e.contains("<= "), "{text}: {e}");
+        }
+        // The same values through the live-set path (`config_set`).
+        assert!(Config::default().set("record.event_poll_ms", serde_json::json!(u64::MAX)).is_err());
+        assert!(Config::default().set("witness.timeout_ms", serde_json::json!(u64::MAX)).is_err());
+        // The documented limits themselves are valid.
+        assert!(Config::parse(
+            "[record]\ninterval_s = 86400\nevent_poll_ms = 86400000\n[daemon]\nfsync_interval_s = 86400\n[witness]\ninterval_s = 86400\ntimeout_ms = 86400000\n"
+        )
+        .is_ok());
     }
 
     #[test]

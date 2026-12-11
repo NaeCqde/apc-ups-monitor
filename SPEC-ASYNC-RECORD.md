@@ -23,7 +23,7 @@ expected rows, "fsync 5590ms", loop late 4.1 s). Root cause is blocking file I/O
    `loop { drain overflow first, then recv(); handle }` with `tokio::select!` also on a `tokio::time::interval` tick
    (fsync timer) and on the Flush/Stop oneshots. File work uses `tokio::fs` (`OpenOptions`, `write_all`,
    `File::sync_data`). fsync policy: Event rows sync immediately; Row rows only flushed (no sync) unless
-   `now - last_sync >= daemon.fsync_interval_s` (new key, f64 default 5.0, min 0.1); `daemon.fsync=false` disables all
+   `now - last_sync >= daemon.fsync_interval_s` (new key, f64 default 5.0, 0.1..86400); `daemon.fsync=false` disables all
    syncs; `Flush`/`Stop` sync first. Keep the existing date-based file naming/rotation (`record/daily.rs`): reuse the
    row-formating code by extracting pure functions (header/line building) so the async writer does not need the old
    synchronous `RecordWriter` internals; keep `DailyFile` logic but make the I/O path async (tokio::fs).
